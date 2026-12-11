@@ -50,14 +50,11 @@ import copy
 import random
 import time
 import math
+from physics_critics import critique_room
 import sys
 from constants import SERVER_ROOT_DIR, RESULTS_DIR, PHYSICS_CRITIC_ENABLED, SEMANTIC_CRITIC_ENABLED
 from utils import extract_json_from_response
 from dataclasses import asdict
-from isaacsim.isaac_mcp.server import (
-    create_single_room_layout_scene_from_room,
-    simulate_the_scene
-)
 def calculate_object_bounding_box(obj: Object, room: Room) -> str:
     """
     Calculate the bounding box of an object considering its rotation.
@@ -2366,43 +2363,9 @@ async def move_object_floor(room: Room, current_layout: FloorPlan, object_to_mov
             scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
             
             # Create and simulate the single-room scene
-            room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-            with open(room_dict_save_path, "w") as f:
-                json.dump(asdict(room), f)
-            
-            result_create = create_single_room_layout_scene_from_room(
-                scene_save_dir,
-                room_dict_save_path
-            )
-            if not isinstance(result_create, dict) or result_create.get("status") != "success":
-                movement_info["error"] = f"Failed to create scene for physics validation: {result_create}"
-                movement_info["success"] = False
-                # Restore original room state
-                if movement_info["original_room_backup"]:
-                    original_objects = movement_info["original_room_backup"].objects
-                    room.objects = original_objects
-                    for layout_room in current_layout.rooms:
-                        if layout_room.id == room.id:
-                            layout_room.objects = original_objects
-                            break
-                    return original_objects, current_layout, movement_info
-                return room.objects, current_layout, movement_info
-            
-            result_sim = simulate_the_scene()
-            if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-                movement_info["error"] = f"Failed to simulate scene for physics validation: {result_sim}"
-                movement_info["success"] = False
-                # Restore original room state
-                if movement_info["original_room_backup"]:
-                    original_objects = movement_info["original_room_backup"].objects
-                    room.objects = original_objects
-                    for layout_room in current_layout.rooms:
-                        if layout_room.id == room.id:
-                            layout_room.objects = original_objects
-                            break
-                    return original_objects, current_layout, movement_info
-                return room.objects, current_layout, movement_info
-            
+            result_sim = critique_room(room, scene_save_dir)
+            if result_sim.get("status") != "success":
+                raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
             unstable_object_ids = result_sim["unstable_objects"]
             print(f"Number of unstable objects: {len(unstable_object_ids)}", file=sys.stderr)
             
@@ -2611,43 +2574,9 @@ async def move_object_wall(room: Room, current_layout: FloorPlan, object_to_move
                     scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
                     
                     # Create and simulate the single-room scene
-                    room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-                    with open(room_dict_save_path, "w") as f:
-                        json.dump(asdict(room), f)
-                    
-                    result_create = create_single_room_layout_scene_from_room(
-                        scene_save_dir,
-                        room_dict_save_path
-                    )
-                    if not isinstance(result_create, dict) or result_create.get("status") != "success":
-                        movement_info["error"] = f"Failed to create scene for physics validation: {result_create}"
-                        movement_info["success"] = False
-                        # Restore original room state
-                        if movement_info["original_room_backup"]:
-                            original_objects = movement_info["original_room_backup"].objects
-                            room.objects = original_objects
-                            for layout_room in current_layout.rooms:
-                                if layout_room.id == room.id:
-                                    layout_room.objects = original_objects
-                                    break
-                            return original_objects, current_layout, movement_info
-                        return room.objects, current_layout, movement_info
-                    
-                    result_sim = simulate_the_scene()
-                    if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-                        movement_info["error"] = f"Failed to simulate scene for physics validation: {result_sim}"
-                        movement_info["success"] = False
-                        # Restore original room state
-                        if movement_info["original_room_backup"]:
-                            original_objects = movement_info["original_room_backup"].objects
-                            room.objects = original_objects
-                            for layout_room in current_layout.rooms:
-                                if layout_room.id == room.id:
-                                    layout_room.objects = original_objects
-                                    break
-                            return original_objects, current_layout, movement_info
-                        return room.objects, current_layout, movement_info
-                    
+                    result_sim = critique_room(room, scene_save_dir)
+                    if result_sim.get("status") != "success":
+                        raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
                     unstable_object_ids = result_sim["unstable_objects"]
                     print(f"Number of unstable objects: {len(unstable_object_ids)}", file=sys.stderr)
                     
@@ -2894,43 +2823,9 @@ async def move_object_object(room: Room, current_layout: FloorPlan, object_to_mo
             scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
             
             # Create and simulate the single-room scene
-            room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-            with open(room_dict_save_path, "w") as f:
-                json.dump(asdict(room), f)
-            
-            result_create = create_single_room_layout_scene_from_room(
-                scene_save_dir,
-                room_dict_save_path
-            )
-            if not isinstance(result_create, dict) or result_create.get("status") != "success":
-                # Simulation failed - restore original state
-                movement_info["error"] = f"Failed to create scene for physics validation: {result_create}"
-                movement_info["success"] = False
-                if movement_info["original_room_backup"]:
-                    original_objects = movement_info["original_room_backup"].objects
-                    room.objects = original_objects
-                    for layout_room in current_layout.rooms:
-                        if layout_room.id == room.id:
-                            layout_room.objects = original_objects
-                            break
-                    return original_objects, current_layout, movement_info
-                return room.objects, current_layout, movement_info
-            
-            result_sim = simulate_the_scene()
-            if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-                # Simulation failed - restore original state
-                movement_info["error"] = f"Failed to simulate scene for physics validation: {result_sim}"
-                movement_info["success"] = False
-                if movement_info["original_room_backup"]:
-                    original_objects = movement_info["original_room_backup"].objects
-                    room.objects = original_objects
-                    for layout_room in current_layout.rooms:
-                        if layout_room.id == room.id:
-                            layout_room.objects = original_objects
-                            break
-                    return original_objects, current_layout, movement_info
-                return room.objects, current_layout, movement_info
-            
+            result_sim = critique_room(room, scene_save_dir)
+            if result_sim.get("status") != "success":
+                raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
             unstable_object_ids = result_sim["unstable_objects"]
             print(f"Number of unstable objects: {len(unstable_object_ids)}", file=sys.stderr)
             print(f"room.objects: {len(room.objects)}", file=sys.stderr)

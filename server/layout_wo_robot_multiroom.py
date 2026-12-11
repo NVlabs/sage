@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from physics_critics import critique_room
 import sys
 from tkinter import N
 sys.path.append("objects")
@@ -4556,11 +4557,13 @@ async def room_physics_critic(room_id: str):
     # export the layout to json
     export_layout_to_json(current_layout, os.path.join(output_path, f"{current_layout.id}.json"))
     
-    result = create_single_room_layout_scene(output_path, room_id)
-    if result['status'] != 'success':
-        return result
-    
-    result = simulate_the_scene()
+    # Run the configured physics critic(s) (SAGE_PHYSICS_CRITIC); stable objects are
+    # moved to the poses they settled into, then the layout is saved again.
+    target_room = next(r for r in current_layout.rooms if r.id == room_id)
+    result = critique_room(target_room, output_path)
+    if result.get("settled_transforms"):
+        export_layout_to_json(current_layout, os.path.join(output_path, f"{current_layout.id}.json"))
+    result.pop("settled_transforms", None)  # internal; not useful to the agent
     # get the result dict to json string
     result = json.dumps(result)
     return result

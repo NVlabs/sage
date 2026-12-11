@@ -69,15 +69,19 @@ from isaac_sim_mcp_extension.usd import USDSearch3d
 import requests
 
 from isaac_sim_mcp_extension.usd_utils import (
-    convert_mesh_to_usd, convert_mesh_to_usd_simple,
+    convert_mesh_to_usd,
     door_frame_to_usd
 )
 from isaac_sim_mcp_extension.sim_utils import (
-    get_all_prims_with_paths, 
+    get_all_prims_with_paths,
     get_all_prims_with_prim_paths,
-    start_simulation_and_track,
-    start_simulation_and_track_groups
 )
+from isaac_sim_mcp_extension.physics_profiles import (
+    PRESETS as PHYSICS_PRESETS,
+    get_active_protocol,
+    set_active_protocol,
+)
+from isaac_sim_mcp_extension.physics_sim import describe_motion, run_stability_test
 from pxr import Usd, UsdUtils
 from isaac_sim_mcp_extension.scene.utils import (
     dict_to_floor_plan, 
@@ -398,6 +402,8 @@ class MCPExtension(omni.ext.IExt):
             "test_object_placements_in_single_room": self.test_object_placements_in_single_room,
             "get_room_layout_scene_usd_separate": self.get_room_layout_scene_usd_separate,
             "get_room_layout_scene_usd_separate_from_layout": self.get_room_layout_scene_usd_separate_from_layout,
+            "set_physics_protocol": self.set_physics_protocol,
+            "get_physics_protocol": self.get_physics_protocol,
         }
         
         handler = handlers.get(cmd_type)
@@ -1159,19 +1165,15 @@ class MCPExtension(omni.ext.IExt):
                 # simulate the scene
                 print(f"start first simulation test")
                 prims, prim_paths = get_all_prims_with_paths(track_ids)
-                early_stop_unstable_exemption_prim_paths = [object_to_place_prim_path]
-                traced_data_all = start_simulation_and_track(prims, prim_paths, early_stop_unstable_exemption_prim_paths=early_stop_unstable_exemption_prim_paths)
+                # The placed object may settle (it is exempt); every other object must stay stable.
+                report = run_stability_test(prim_paths, get_active_protocol(), exempt=[object_to_place_prim_path])
+                unstable_addition = bool(report.unstable)
+                if unstable_addition:
+                    print(f"unstable_addition in first simulation test: {report.unstable}")
 
-                unstable_addition = False
-                for prim_path, traced_data in traced_data_all.items():
-                    if (prim_path not in early_stop_unstable_exemption_prim_paths) and (not traced_data["stable"]):
-                        unstable_addition = True
-                        print(f"unstable_addition in first simulation test: {prim_path}")
-                        break
-
-                traced_data_object_to_place = traced_data_all[object_to_place_prim_path]
-                position_simulated_relative = traced_data_object_to_place["final_position"]
-                orientation_simulated_relative = traced_data_object_to_place["final_orientation"]
+                motion_object_to_place = report.test[object_to_place_prim_path]
+                position_simulated_relative = np.array(motion_object_to_place.final_position)
+                orientation_simulated_relative = np.array(motion_object_to_place.final_orientation_wxyz)
                 rotation_matrix_simulated_relative = np.eye(4)
                 rotation_matrix_simulated_relative[:3, :3] = R.from_quat(orientation_simulated_relative, scalar_first=True).as_matrix()
 
@@ -1211,7 +1213,7 @@ class MCPExtension(omni.ext.IExt):
                 #         "message": "debug: first test",
                 #         "unstable_addition": unstable_addition,
                 #     }
-                if not unstable_addition and traced_data_object_to_place["stable"]:
+                if not unstable_addition and motion_object_to_place.stable:
                     safe_placements.append({
                         "position": {
                             "x": float(position_simulated[0]),
@@ -1245,16 +1247,10 @@ class MCPExtension(omni.ext.IExt):
                     # simulate the scene
                     prims, prim_paths = get_all_prims_with_paths(track_ids)
                     print(f"start second simulation test")
-                    traced_data_all = start_simulation_and_track(prims, prim_paths)
-
-                    # pdb.set_trace()
-
-                    all_stable = True
-                    for prim_path, traced_data in traced_data_all.items():
-                        if not traced_data["stable"]:
-                            print(f"unstable_addition in second simulation test: {prim_path}")
-                            all_stable = False
-                            break
+                    report = run_stability_test(prim_paths, get_active_protocol())
+                    all_stable = not report.unstable
+                    if not all_stable:
+                        print(f"unstable_addition in second simulation test: {report.unstable}")
                     
                     if all_stable:
                         safe_placements.append({
@@ -1684,45 +1680,76 @@ class MCPExtension(omni.ext.IExt):
                 "message": str(e)
             }
 
-    def simulate_the_scene(self):
-        """
-        Simulate the scene.
-        """
+    def set_physics_protocol(self, protocol: str):
+        """Select the physics protocol (preset name, JSON file path, or JSON string) used by the critic."""
         try:
-            stage = omni.usd.get_context().get_stage()
+            active = set_active_protocol(protocol)
+            return {"status": "success", "message": active.summary(), "protocol": active.to_dict()}
+        except Exception as e:
+            return {"status": "error", "message": f"{e}. Presets: {sorted(PHYSICS_PRESETS)}"}
 
-            prims, prim_paths = get_all_prims_with_paths(self.track_ids)
-            traced_data_all = start_simulation_and_track(prims, prim_paths)
+    def get_physics_protocol(self):
+        active = get_active_protocol()
+        return {"status": "success", "message": active.summary(), "protocol": active.to_dict()}
 
-            unstable_prims = []
-            unstable_object_ids = []
-            for object_id, (prim_path, traced_data) in zip(self.track_ids, traced_data_all.items()):
-                if not traced_data["stable"]:
-                    unstable_prims.append(os.path.basename(prim_path))
-                    unstable_object_ids.append(object_id)
+    def simulate_the_scene(self):
+        """Run the physics critic on the current scene with the active physics protocol."""
+        try:
+            protocol = get_active_protocol()
+            _, prim_paths = get_all_prims_with_paths(self.track_ids)
+            path_to_id = dict(zip(prim_paths, self.track_ids))
+            report = run_stability_test(prim_paths, protocol)
 
-            if len(unstable_prims) > 0:
+            unstable_object_ids = [path_to_id[p] for p in report.unstable]
+            unstable_details = {path_to_id[p]: describe_motion(report.test[p]) for p in report.unstable}
+            # Poses the stable objects settled into; the server writes them back to the layout
+            # so that exported scenes start at rest (no residual interpenetration).
+            settled_transforms = {}
+            if protocol.settle.enabled and protocol.settle.write_back:
+                for path, motion in report.settle.items():
+                    if motion.stable and path not in report.unstable:
+                        settled_transforms[path_to_id[path]] = motion.relative_transform
+
+            if unstable_object_ids:
+                details = "\n".join(f"- {k}: {v}" for k, v in unstable_details.items())
                 next_step_message = f"""
-The scene is unstable. Please check the following prims: {unstable_prims}; 
-Suggestions: 
-1. use move_one_object_with_condition_in_room(room_id, condition) to adjust the placement of those unstable objects.
+The scene is unstable under the '{protocol.name}' physics protocol. Unstable objects:
+{details}
+Suggestions:
+1. use move_one_object_with_condition_in_room(room_id, condition) to adjust the placement of those unstable objects
+   (e.g. put them fully on a supporting surface, away from edges, not intersecting other objects).
 2. use place_objects_in_room(room_id, 'remove [object_description]') to remove the unstable objects.
 """
             else:
                 next_step_message = "The scene is stable. You can continue to the next step."
 
+            objects = {}
+            for path, motion in report.test.items():
+                settle = report.settle.get(path)
+                objects[path_to_id[path]] = {
+                    "stable": path not in report.unstable,
+                    "displacement": motion.displacement,
+                    "rotation_deg": motion.rotation_deg,
+                    "settle_displacement": settle.displacement if settle else 0.0,
+                    "settle_rotation_deg": settle.rotation_deg if settle else 0.0,
+                    "reason": describe_motion(motion) if path in report.unstable else "",
+                }
+
             return {
                 "status": "success",
                 "message": "Scene simulated successfully!",
+                "physics_protocol": protocol.name,
+                "objects": objects,
                 "unstable_objects": unstable_object_ids,
+                "unstable_details": unstable_details,
+                "settled_transforms": settled_transforms,
                 "next_step": next_step_message,
-                # "simulation_result": {os.path.basename(k): v for k, v in traced_data_all.items()},
             }
-
-
         except Exception as e:
             print(f"Error simulating the scene: {str(e)}")
-    
+            traceback.print_exc()
+            return {"status": "error", "message": str(e)}
+
     def simulate_the_scene_groups(self):
         """
         Simulate the scene.
@@ -1740,19 +1767,10 @@ Suggestions:
                 group_prims[group_id] = prims
                 group_prims_paths[group_id] = prim_paths
                 
-            group_traced_data_all = start_simulation_and_track_groups(group_prims, group_prims_paths)
-
-            group_stable_list = []
-
-            for group_id in self.group_ids:
-                stable = True
-                traced_data_all = group_traced_data_all[group_id]
-                for prim_path, traced_data in traced_data_all.items():
-                    if not traced_data["stable"]:
-                        stable = False
-                        break
-                group_stable_list.append(stable)
-
+            all_paths = [p for g in self.group_ids for p in group_prims_paths[g]]
+            report = run_stability_test(all_paths, get_active_protocol())
+            unstable = set(report.unstable)
+            group_stable_list = [not any(p in unstable for p in group_prims_paths[g]) for g in self.group_ids]
 
             return {
                 "status": "success",

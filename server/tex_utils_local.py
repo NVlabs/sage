@@ -770,11 +770,11 @@ def export_layout_to_mesh_dict_list(layout: FloorPlan, layout_dir: str):
     import pickle
 
     def get_object_mesh(source, source_id):
-        object_save_path = f"{layout_dir}/{source}/{source_id}.ply"
-        if os.path.exists(object_save_path):
-            return trimesh.load(object_save_path)
-        else:
-            return None
+        # Generation layout: <layout_dir>/<source>/<id>.ply; SAGE-10k release: <layout_dir>/objects/<id>.ply
+        for object_save_path in (f"{layout_dir}/{source}/{source_id}.ply", f"{layout_dir}/objects/{source_id}.ply"):
+            if os.path.exists(object_save_path):
+                return trimesh.load(object_save_path, process=False)
+        return None
         
     def get_object_mesh_texture(source, source_id):
         tex_coords_save_path = f"{layout_dir}/{source}/{source_id}_tex_coords.pkl"
@@ -891,8 +891,9 @@ def export_layout_to_mesh_dict_list(layout: FloorPlan, layout_dir: str):
 
                 mesh_info_dict[obj.id] = {
                     "mesh": transformed_mesh,
-                    "static": False,
-                    "texture": texture_info
+                    "static": obj.place_id == "wall",  # wall-mounted objects are welded
+                    "texture": texture_info,
+                    "mass": getattr(obj, "mass", 1.0),
                 }
 
 
@@ -1127,8 +1128,9 @@ def export_single_room_layout_to_mesh_dict_list(layout: FloorPlan, room_id: str)
 
             mesh_info_dict[obj.id] = {
                 "mesh": transformed_mesh,
-                "static": False,
-                "texture": texture_info
+                "static": obj.place_id == "wall",  # wall-mounted objects are welded
+                "texture": texture_info,
+                "mass": getattr(obj, "mass", 1.0),
             }
 
 

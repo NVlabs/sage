@@ -38,14 +38,8 @@ import base64
 import io
 from constants import RESULTS_DIR, SERVER_ROOT_DIR, PHYSICS_CRITIC_ENABLED, SEMANTIC_CRITIC_ENABLED
 from visualizer import RoomVisualizer
+from physics_critics import critique_room
 import sys
-from isaacsim.isaac_mcp.server import (
-    create_single_room_layout_scene,
-    simulate_the_scene,
-    create_single_room_layout_scene_from_room,
-    create_room_groups_layouts,
-    simulate_the_scene_groups
-)
 
 def find_valid_place_id(object_to_place: Object, object_candidates: List[Object]) -> str:
     """
@@ -216,23 +210,9 @@ def place_objects(selected_objects: List[Object], room: Room, current_layout: Fl
         scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
 
         # Create and simulate the single-room scene
-        room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-        with open(room_dict_save_path, "w") as f:
-            json.dump(asdict(room), f)
-
-        result_create = create_single_room_layout_scene_from_room(
-            scene_save_dir,
-            room_dict_save_path
-        )
-        if not isinstance(result_create, dict) or result_create.get("status") != "success":
-            # raise exception
-            pass
-
-        result_sim = simulate_the_scene()
-        if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-            # raise exception
-            pass
-
+        result_sim = critique_room(room, scene_save_dir)
+        if result_sim.get("status") != "success":
+            raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
         unstable_object_ids = result_sim["unstable_objects"]
         print(f"number of unstable objects: ", len(unstable_object_ids), file=sys.stderr)
         print(f"room.objects: ", len(room.objects), file=sys.stderr)
@@ -286,23 +266,9 @@ def place_objects(selected_objects: List[Object], room: Room, current_layout: Fl
         scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
 
         # Create and simulate the single-room scene
-        room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-        with open(room_dict_save_path, "w") as f:
-            json.dump(asdict(room), f)
-
-        result_create = create_single_room_layout_scene_from_room(
-            scene_save_dir,
-            room_dict_save_path
-        )
-        if not isinstance(result_create, dict) or result_create.get("status") != "success":
-            # raise exception
-            pass
-
-        result_sim = simulate_the_scene()
-        if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-            # raise exception
-            pass
-
+        result_sim = critique_room(room, scene_save_dir)
+        if result_sim.get("status") != "success":
+            raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
         unstable_object_ids = result_sim["unstable_objects"]
         print(f"number of unstable objects: ", len(unstable_object_ids), file=sys.stderr)
         print(f"room.objects: ", len(room.objects), file=sys.stderr)
@@ -353,23 +319,9 @@ def place_objects(selected_objects: List[Object], room: Room, current_layout: Fl
         scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
 
         # Create and simulate the single-room scene
-        room_dict_save_path = os.path.join(scene_save_dir, f"{room.id}.json")
-        with open(room_dict_save_path, "w") as f:
-            json.dump(asdict(room), f)
-
-        result_create = create_single_room_layout_scene_from_room(
-            scene_save_dir,
-            room_dict_save_path
-        )
-        if not isinstance(result_create, dict) or result_create.get("status") != "success":
-            # raise exception
-            pass
-
-        result_sim = simulate_the_scene()
-        if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-            # raise exception
-            pass
-
+        result_sim = critique_room(room, scene_save_dir)
+        if result_sim.get("status") != "success":
+            raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
         unstable_object_ids = result_sim["unstable_objects"]
         print(f"number of unstable objects: ", len(unstable_object_ids), file=sys.stderr)
         print(f"room.objects: ", len(room.objects), file=sys.stderr)
@@ -1227,23 +1179,9 @@ def place_on_object_objects(on_object_objects: List[Object], room: Room, current
                 scene_save_dir = os.path.join(RESULTS_DIR, current_layout.id)
 
                 # Create and simulate the single-room scene
-                room_dict_save_path = os.path.join(scene_save_dir, f"{room_copy_eval.id}.json")
-                with open(room_dict_save_path, "w") as f:
-                    json.dump(asdict(room_copy_eval), f)
-
-                result_create = create_single_room_layout_scene_from_room(
-                    scene_save_dir,
-                    room_dict_save_path
-                )
-                if not isinstance(result_create, dict) or result_create.get("status") != "success":
-                    # raise exception
-                    pass
-
-                result_sim = simulate_the_scene()
-                if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
-                    # raise exception
-                    pass
-
+                result_sim = critique_room(room_copy_eval, scene_save_dir)
+                if result_sim.get("status") != "success":
+                    raise RuntimeError(f"physics critic failed: {result_sim.get('message')}")
                 unstable_object_ids = result_sim["unstable_objects"]
                 # print(f"number of unstable objects: ", len(unstable_object_ids), file=sys.stderr)
                 # print(f"room_copy_eval.objects: ", len(room_copy_eval.objects), file=sys.stderr)

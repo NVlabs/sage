@@ -17,13 +17,26 @@ import numpy as np
 import trimesh
 import sys
 
+from .physics_profiles import get_active_protocol
+from .physics_sim import apply_rigid_body_physics, ensure_physics_scene
+
+
+def collision_approximation_override(profile, requested):
+    """Callers historically passed "sdf"; the profile decides unless the caller asks for something else."""
+    if requested in (None, "sdf"):
+        return profile.collision_approximation
+    return requested
+
 def AddTranslate(top, offset):
     top.AddTranslateOp().Set(value=offset)
 
 def convert_mesh_to_usd(stage, usd_internal_path, verts, faces, collision_approximation, static, articulation, 
                         physics_iter=(16, 1), mass=None, apply_debug_torque=False, debug_torque_value=50.0, 
                         texture=None, usd_internal_art_reference_path="/World",
-                        add_damping=False):
+                        add_damping=False, physics_profile=None):
+    """Add a mesh prim with rigid-body physics configured by ``physics_profile``
+    (defaults to the active physics protocol, see physics_profiles.py).
+    ``physics_iter`` and ``add_damping`` are ignored and kept for backward compatibility."""
     n_verts = verts.shape[0]
     n_faces = faces.shape[0]
 
@@ -103,15 +116,16 @@ def convert_mesh_to_usd(stage, usd_internal_path, verts, faces, collision_approx
         UsdShade.MaterialBindingAPI(mesh).Bind(material)
 
 
-    physx_rigid_body = PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
-    if not static:
-        mass_api = UsdPhysics.MassAPI.Apply(prim)
-        if mass is not None:
-            mass_api.CreateMassAttr(mass)
-        rigid_api = UsdPhysics.RigidBodyAPI.Apply(prim)
-        ps_rigid_api = PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
-        physx_rigid_body.CreateSolverPositionIterationCountAttr(physics_iter[0])
-        physx_rigid_body.CreateSolverVelocityIterationCountAttr(physics_iter[1])
+    profile = (physics_profile or get_active_protocol().physics)
+    ensure_physics_scene(stage, profile)
+    volume = None
+    if profile.mass_source == "density":
+        try:
+            volume = abs(trimesh.Trimesh(vertices=verts, faces=faces, process=False).volume)
+        except Exception:
+            volume = None
+    apply_rigid_body_physics(stage, prim, profile, static=static, mass=mass, volume=volume,
+                             collision_approximation=collision_approximation_override(profile, collision_approximation))
 
     if articulation is not None:
         articulation_api = UsdPhysics.ArticulationRootAPI.Apply(prim)
@@ -190,232 +204,9 @@ def convert_mesh_to_usd(stage, usd_internal_path, verts, faces, collision_approx
         # Note: Break force/torque attributes may not be available for all joint types
         # physx_joint.CreateBreakForceAttr(1e10)  # Very large value - effectively never break
         # physx_joint.CreateBreakTorqueAttr(1e10)  # Very large value - effectively never break
-    UsdPhysics.CollisionAPI.Apply(prim)
-    ps_collision_api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
-    ps_collision_api.CreateContactOffsetAttr(0.005)
-    ps_collision_api.CreateRestOffsetAttr(0.001)
-    ps_collision_api.CreateTorsionalPatchRadiusAttr(0.01)
-
-    physx_rigid_body.CreateLinearDampingAttr(10.0)
-    physx_rigid_body.CreateAngularDampingAttr(10.0)
-
-    physx_rigid_body.CreateMaxLinearVelocityAttr(0.5)
-    physx_rigid_body.CreateMaxAngularVelocityAttr(0.5)
-    physx_rigid_body.CreateMaxDepenetrationVelocityAttr(50.0)
-
-    # physxSceneAPI = PhysxSchema.PhysxSceneAPI.Apply(prim)
-    # physxSceneAPI.CreateGpuTempBufferCapacityAttr(16 * 1024 * 1024 * 2)
-    # physxSceneAPI.CreateGpuHeapCapacityAttr(64 * 1024 * 1024 * 2)
-
-    if collision_approximation == "sdf":
-        physx_sdf = PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(prim)
-        physx_sdf.CreateSdfResolutionAttr(256)
-        collider = UsdPhysics.MeshCollisionAPI.Apply(prim)
-        collider.CreateApproximationAttr("sdf")
-    elif collision_approximation == "convexDecomposition":
-        convexdecomp = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(prim)
-        collider = UsdPhysics.MeshCollisionAPI.Apply(prim)
-        collider.CreateApproximationAttr("convexDecomposition")
-
-    mat = UsdPhysics.MaterialAPI.Apply(prim)
-    mat.CreateDynamicFrictionAttr(1e20)
-    mat.CreateStaticFrictionAttr(1e20)
-    # mat.CreateDynamicFrictionAttr(2.0)  # Increased from 0.4 for better grasping
-    # mat.CreateStaticFrictionAttr(2.0)   # Increased from 0.4 for better grasping
-
     return stage
 
 
-def convert_mesh_to_usd_simple(stage, usd_internal_path, verts, faces, collision_approximation, static, articulation, 
-                        physics_iter=(255, 255), apply_debug_torque=False, debug_torque_value=50.0, texture=None):
-    n_verts = verts.shape[0]
-    n_faces = faces.shape[0]
-
-    points = verts
-
-    # bbox_max = np.max(points, axis=0)
-    # bbox_min = np.min(points, axis=0)
-    # center = (bbox_max + bbox_min) / 2
-    # points = points - center
-    # center = (center[0], center[1], center[2])
-
-    vertex_counts = np.ones(n_faces).astype(np.int32) * 3
-
-    mesh = UsdGeom.Mesh.Define(stage, usd_internal_path)
-
-    mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points))
-    # mesh.CreateDisplayColorPrimvar("vertex")
-    mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(vertex_counts))
-    mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(faces))
-    mesh.CreateExtentAttr([(-100, -100, -100), (100, 100, 100)])
-
-    # tilt = mesh.AddRotateXOp(opSuffix='tilt')
-    # tilt.Set(value=-90)
-    # AddTranslate(mesh, center)
-
-    prim = stage.GetPrimAtPath(usd_internal_path)
-
-    if texture is not None:
-        vts = texture["vts"]
-        fts = texture["fts"]
-        texture_map_path = texture["texture_map_path"]
-        tex_coords = vts[fts.reshape(-1)].reshape(-1, 2)
-
-        texCoords = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", 
-                                    Sdf.ValueTypeNames.TexCoord2fArray, 
-                                    UsdGeom.Tokens.faceVarying)
-        texCoords.Set(Vt.Vec2fArray.FromNumpy(tex_coords))
-        
-        usd_mat_path = usd_internal_path+"_mat"
-        material = UsdShade.Material.Define(stage, usd_mat_path)
-        stInput = material.CreateInput('frame:stPrimvarName', Sdf.ValueTypeNames.Token)
-        stInput.Set('st')
-        
-        pbrShader = UsdShade.Shader.Define(stage, f"{usd_mat_path}/PBRShader")
-        pbrShader.CreateIdAttr("UsdPreviewSurface")
-        pbrShader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
-        pbrShader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
-        pbrShader.CreateInput('useSpecularWorkflow', Sdf.ValueTypeNames.Bool).Set(True)
-
-        material.CreateSurfaceOutput().ConnectToSource(pbrShader.ConnectableAPI(), "surface")
-
-        # create texture coordinate reader 
-        stReader = UsdShade.Shader.Define(stage, f"{usd_mat_path}/stReader")
-        stReader.CreateIdAttr('UsdPrimvarReader_float2')
-        # Note here we are connecting the shader's input to the material's 
-        # "public interface" attribute. This allows users to change the primvar name
-        # on the material itself without drilling inside to examine shader nodes.
-        stReader.CreateInput('varname',Sdf.ValueTypeNames.Token).ConnectToSource(stInput)
-
-        # diffuse texture
-        diffuseTextureSampler = UsdShade.Shader.Define(stage, f"{usd_mat_path}/diffuseTexture")
-        diffuseTextureSampler.CreateIdAttr('UsdUVTexture')
-        diffuseTextureSampler.CreateInput('file', Sdf.ValueTypeNames.Asset).Set(texture_map_path)
-        diffuseTextureSampler.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(stReader.ConnectableAPI(), 'result')
-        diffuseTextureSampler.CreateOutput('rgb', Sdf.ValueTypeNames.Float3)
-        pbrShader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(diffuseTextureSampler.ConnectableAPI(), 'rgb')
-
-        # Now bind the Material to the card
-        mesh.GetPrim().ApplyAPI(UsdShade.MaterialBindingAPI)
-        UsdShade.MaterialBindingAPI(mesh).Bind(material)
-
-
-    if not static:
-        mass_api = UsdPhysics.MassAPI.Apply(prim)
-        rigid_api = UsdPhysics.RigidBodyAPI.Apply(prim)
-        # ps_rigid_api = PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
-        # ps_rigid_api.CreateSolverPositionIterationCountAttr(physics_iter[0])
-        # ps_rigid_api.CreateSolverVelocityIterationCountAttr(physics_iter[1])
-        # ps_rigid_api.CreateEnableCCDAttr(True)
-        # ps_rigid_api.CreateEnableSpeculativeCCDAttr(True)
-
-    if articulation is not None:
-        # Add revolute joint articulation
-        rotate_axis_point_lower, rotate_axis_point_upper = articulation
-        
-        # Calculate the rotation axis vector
-        axis_vector = np.array(rotate_axis_point_upper) - np.array(rotate_axis_point_lower)
-        axis_vector = axis_vector / np.linalg.norm(axis_vector)  # Normalize
-        # Create a revolute joint
-        joint_path = usd_internal_path + "_joint"
-        joint = UsdPhysics.RevoluteJoint.Define(stage, joint_path)
-        # Set the joint axis (in local space)
-        joint.CreateAxisAttr("Z")  # Default to Z-axis, we'll transform to match our axis
-        # Set the joint bodies - this connects the joint to the rigid body
-        joint.CreateBody0Rel().SetTargets([usd_internal_path])
-        # For a single body joint (attached to world), we don't set body1
-        # Create joint position (midpoint of the axis)
-        joint_pos = (np.array(rotate_axis_point_lower) + np.array(rotate_axis_point_upper)) / 2
-        # Apply transform to position the joint at the rotation axis
-        joint_prim = stage.GetPrimAtPath(joint_path)
-        joint_xform = UsdGeom.Xformable(joint_prim)
-        # Set the joint position using physics:localPos0 and physics:localPos1
-        # These define the connection points on each body
-        joint.CreateLocalPos0Attr(Gf.Vec3f(joint_pos[0], joint_pos[1], joint_pos[2]))
-        joint.CreateLocalPos1Attr(Gf.Vec3f(joint_pos[0], joint_pos[1], joint_pos[2]))
-        
-        # # Also set the transform position for visualization/debugging
-        # translate_op = joint_xform.AddTranslateOp()
-        # translate_op.Set(Gf.Vec3f(joint_pos[0], joint_pos[1], joint_pos[2]))
-        # If the rotation axis is not along Z, we need to rotate the joint
-        if not np.allclose(axis_vector, [0, 0, 1]):
-            # Calculate rotation to align Z-axis with our desired axis
-            z_axis = np.array([0, 0, 1])
-            # Use cross product to find rotation axis
-            rotation_axis = np.cross(z_axis, axis_vector)
-            if np.linalg.norm(rotation_axis) > 1e-6:  # Not parallel
-                rotation_axis = rotation_axis / np.linalg.norm(rotation_axis)
-                # Calculate angle between vectors
-                angle = np.arccos(np.clip(np.dot(z_axis, axis_vector), -1.0, 1.0))
-                # Convert to degrees
-                angle_degrees = np.degrees(angle)
-                
-                # Create rotation quaternion
-                sin_half = np.sin(angle / 2)
-                cos_half = np.cos(angle / 2)
-                quat = Gf.Quatf(cos_half, sin_half * rotation_axis[0], 
-                               sin_half * rotation_axis[1], sin_half * rotation_axis[2])
-                
-                # Apply rotation using physics:localRot0 and physics:localRot1
-                joint.CreateLocalRot0Attr(quat)
-                joint.CreateLocalRot1Attr(quat)
-        # Optional: Set joint limits if needed
-        # joint.CreateLowerLimitAttr(-180.0)  # -180 degrees
-        # joint.CreateUpperLimitAttr(180.0)   # +180 degrees
-        
-        # Apply debug torque if requested (for testing joint functionality)
-        # if apply_debug_torque:
-        #     print(f"Applying debug torque: {debug_torque_value}")
-        #     # Apply DriveAPI to the joint
-        #     drive_api = UsdPhysics.DriveAPI.Apply(joint_prim, "angular")
-        #     # Set drive type to velocity control
-        #     drive_api.CreateTypeAttr("force")
-        #     # Set target velocity to make the joint rotate
-        #     drive_api.CreateTargetVelocityAttr(debug_torque_value)  # degrees per second
-        #     # Set drive stiffness and damping
-        #     drive_api.CreateStiffnessAttr(0.0)  # No position control
-        #     drive_api.CreateDampingAttr(1e4)   # High damping for velocity control
-        #     # Set max force
-        #     drive_api.CreateMaxForceAttr(1000.0)  # Maximum force for the drive
-        #     print("Debug torque applied - joint should rotate")
-        
-        # Apply PhysX-specific joint properties for better simulation
-        # physx_joint = PhysxSchema.PhysxJointAPI.Apply(joint_prim)
-        # Note: Break force/torque attributes may not be available for all joint types
-        # physx_joint.CreateBreakForceAttr(1e10)  # Very large value - effectively never break
-        # physx_joint.CreateBreakTorqueAttr(1e10)  # Very large value - effectively never break
-    UsdPhysics.CollisionAPI.Apply(prim)
-    # ps_collision_api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
-    # ps_collision_api.CreateContactOffsetAttr(0.4)
-    # ps_collision_api.CreateRestOffsetAttr(0.)
-    # collider.CreateApproximationAttr("convexDecomposition")
-    # physx_rigid_body = PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
-    # physx_rigid_body.CreateLinearDampingAttr(50.0)
-    # physx_rigid_body.CreateAngularDampingAttr(200.0)
-    # physx_rigid_body.CreateLinearDampingAttr(2.0)
-    # physx_rigid_body.CreateAngularDampingAttr(2.0)
-
-    # physxSceneAPI = PhysxSchema.PhysxSceneAPI.Apply(prim)
-    # physxSceneAPI.CreateGpuTempBufferCapacityAttr(16 * 1024 * 1024 * 2)
-    # physxSceneAPI.CreateGpuHeapCapacityAttr(64 * 1024 * 1024 * 2)
-
-    # if collision_approximation == "sdf":
-    #     physx_sdf = PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(prim)
-    #     physx_sdf.CreateSdfResolutionAttr(256)
-    #     collider = UsdPhysics.MeshCollisionAPI.Apply(prim)
-    #     collider.CreateApproximationAttr("sdf")
-    # elif collision_approximation == "convexDecomposition":
-    #     convexdecomp = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(prim)
-    #     collider = UsdPhysics.MeshCollisionAPI.Apply(prim)
-    #     collider.CreateApproximationAttr("convexDecomposition")
-
-    mat = UsdPhysics.MaterialAPI.Apply(prim)
-    # mat.CreateDynamicFrictionAttr(1e20)
-    # mat.CreateStaticFrictionAttr(1e20)
-    mat.CreateDynamicFrictionAttr(2.0)  # Increased from 0.4 for better grasping
-    mat.CreateStaticFrictionAttr(2.0)   # Increased from 0.4 for better grasping
-
-    return stage
 
 
 def door_frame_to_usd(
@@ -428,7 +219,8 @@ def door_frame_to_usd(
     texture_door,
     texture_door_frame,
     apply_debug_torque=False,
-    debug_torque_value=50.0
+    debug_torque_value=50.0,
+    physics_profile=None,
 ):
     """
     Create door and door frame USD objects with a revolute joint between them.
@@ -509,14 +301,7 @@ def door_frame_to_usd(
         frame_mesh.GetPrim().ApplyAPI(UsdShade.MaterialBindingAPI)
         UsdShade.MaterialBindingAPI(frame_mesh).Bind(material)
     
-    # Set up door frame physics (static)
-    # UsdPhysics.CollisionAPI.Apply(frame_prim)
-    # UsdPhysics.RigidBodyAPI.Apply(frame_prim)
-    
-    # Apply physics material to door frame
-    frame_mat = UsdPhysics.MaterialAPI.Apply(frame_prim)
-    frame_mat.CreateDynamicFrictionAttr(2.0)
-    frame_mat.CreateStaticFrictionAttr(2.0)
+    # The door frame is visual only (no collider); the door hinge is attached to it below.
     
     # Create the door (this will be the moving part)
     n_door_verts = door_verts.shape[0]
@@ -574,38 +359,12 @@ def door_frame_to_usd(
         door_mesh.GetPrim().ApplyAPI(UsdShade.MaterialBindingAPI)
         UsdShade.MaterialBindingAPI(door_mesh).Bind(material)
     
-    # Set up door physics (dynamic)
-    UsdPhysics.CollisionAPI.Apply(door_prim)
-    mass_api = UsdPhysics.MassAPI.Apply(door_prim)
-    mass_api.CreateMassAttr(10.0)  # Set door mass to 10kg
-    rigid_api = UsdPhysics.RigidBodyAPI.Apply(door_prim)
-    
-    # Apply PhysX rigid body properties for better simulation
-    physx_rigid_body = PhysxSchema.PhysxRigidBodyAPI.Apply(door_prim)
-    physx_rigid_body.CreateSolverPositionIterationCountAttr(255)
-    physx_rigid_body.CreateSolverVelocityIterationCountAttr(255)
-    physx_rigid_body.CreateLinearDampingAttr(10.0)
-    physx_rigid_body.CreateAngularDampingAttr(10.0)
-    physx_rigid_body.CreateMaxLinearVelocityAttr(0.5)
-    physx_rigid_body.CreateMaxAngularVelocityAttr(0.5)
-    physx_rigid_body.CreateMaxDepenetrationVelocityAttr(50.0)
-    
-    # # Apply collision properties
-    # ps_collision_api = PhysxSchema.PhysxCollisionAPI.Apply(door_prim)
-    # ps_collision_api.CreateContactOffsetAttr(0.005)
-    # ps_collision_api.CreateRestOffsetAttr(0.001)
-    # ps_collision_api.CreateTorsionalPatchRadiusAttr(0.01)
+    # Door physics (dynamic, hinged). Articulated bodies get more solver iterations.
+    profile = physics_profile or get_active_protocol().physics
+    ensure_physics_scene(stage, profile)
+    apply_rigid_body_physics(stage, door_prim, profile, static=False, mass=10.0,
+                             solver_iterations=(255, 255), collision_approximation="sdf")
 
-    physx_sdf = PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(door_prim)
-    physx_sdf.CreateSdfResolutionAttr(256)
-    collider = UsdPhysics.MeshCollisionAPI.Apply(door_prim)
-    collider.CreateApproximationAttr("sdf")
-    
-    # Apply physics material to door
-    door_mat = UsdPhysics.MaterialAPI.Apply(door_prim)
-    door_mat.CreateDynamicFrictionAttr(2.0)
-    door_mat.CreateStaticFrictionAttr(2.0)
-    
     # Create the revolute joint between door and door frame
     if articulation_door is not None:
         rotate_axis_point_lower, rotate_axis_point_upper = articulation_door

@@ -302,8 +302,35 @@ def get_isaac_connection():
             _isaac_connection = None
             raise Exception("Could not connect to Isaac. Make sure the Isaac addon is running.")
         logger.info("Created new persistent connection to Isaac")
-    
+        # Isaac Sim runs in its own process: push the physics protocol chosen on this side.
+        _sync_physics_protocol(_isaac_connection)
+
     return _isaac_connection
+
+
+def _sync_physics_protocol(connection):
+    spec = os.environ.get("SAGE_PHYSICS_PROTOCOL", "realistic")
+    if os.path.exists(spec):  # JSON file: send its content, the Isaac process may not see this path
+        with open(spec) as f:
+            spec = f.read()
+    result = connection.send_command("set_physics_protocol", {"protocol": spec})
+    if result.get("status") != "success":
+        raise RuntimeError(f"Could not set physics protocol '{spec}': {result}")
+    logger.info(f"Physics protocol: {result.get('result', {}).get('message')}")
+
+
+def set_physics_protocol(protocol: str) -> dict:
+    """Select the physics protocol used by the critic: a preset name
+    (e.g. 'realistic', 'realistic_strict', 'sage_legacy_critic', 'scenesmith_like'),
+    or a JSON string / file describing a custom protocol."""
+    if os.path.exists(protocol):
+        with open(protocol) as f:
+            protocol = f.read()
+    return get_isaac_connection().send_command("set_physics_protocol", {"protocol": protocol})
+
+
+def get_physics_protocol() -> dict:
+    return get_isaac_connection().send_command("get_physics_protocol")
 
 
 def get_scene_info() -> str:
@@ -532,6 +559,21 @@ def create_single_room_layout_scene(scene_save_dir: str, room_id: str) -> str:
         logger.error(f"Error create_single_room_layout_scene: {str(e)}")
         return {"status": "error", "error": str(e), "message": "Error create_single_room_layout_scene"}
 
+_last_created_room = None
+
+
+def _room_file_key(path):
+    path = os.path.abspath(path)
+    return (path, os.path.getmtime(path)) if os.path.exists(path) else None
+
+
+def last_created_room():
+    """Absolute path of the room file the current Isaac stage was built from, if unchanged since."""
+    if _last_created_room is None or _room_file_key(_last_created_room[0]) != _last_created_room:
+        return None
+    return _last_created_room[0]
+
+
 def create_single_room_layout_scene_from_room(scene_save_dir: str, room_dict_save_path: str) -> str:
     """
     Create a single room layout scene from a dictionary of mesh information.
@@ -539,6 +581,9 @@ def create_single_room_layout_scene_from_room(scene_save_dir: str, room_dict_sav
     try:
         isaac = get_isaac_connection()
         result = isaac.send_command("create_single_room_layout_scene_from_room", {"scene_save_dir": scene_save_dir, "room_dict_save_path": room_dict_save_path})
+        global _last_created_room
+        ok = isinstance(result, dict) and result.get("status") == "success"
+        _last_created_room = _room_file_key(room_dict_save_path) if ok else None
         return result
     except Exception as e:
         logger.error(f"Error create_single_room_layout_scene: {str(e)}")
