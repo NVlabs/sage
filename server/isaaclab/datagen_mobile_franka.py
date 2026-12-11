@@ -15,13 +15,13 @@ import gc
 from omni.isaac.lab.app import AppLauncher
 
 num_envs = 1
-
+total_recording_num = 20
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Collect demonstrations for Isaac Lab environments.")
 parser.add_argument("--num_envs", type=int, default=num_envs, help="Number of environments to simulate.")
-parser.add_argument("--task", type=str, default="Isaac-Mobile-Manipulation-Obj-Scene-Franka-IK-Abs-v3-vis", help="Name of the task.")
-parser.add_argument("--num_demos", type=int, default=8, help="Number of episodes to store in the dataset.")
+parser.add_argument("--task", type=str, default="Isaac-Mobile-Manipulation-Obj-Scene-Franka-IK-Abs-v3", help="Name of the task.")
+parser.add_argument("--num_demos", type=int, default=128, help="Number of episodes to store in the dataset.")
 parser.add_argument("--filename", type=str, default="hdf_dataset", help="Basename of output file.")
 parser.add_argument("--visualize_figs", action="store_true", help="Generate visualization figures for debugging (default: False)")
 parser.add_argument("--post_fix", type=str, default="", help="Postfix for the log directory")
@@ -133,7 +133,7 @@ from omni.isaac.lab.assets import RigidObject, RigidObjectCfg, RigidObjectCollec
 from omni.isaac.lab.sensors import ContactSensorCfg
 import omni.isaac.lab.utils.math as math_utils
 import omni.isaac.core.utils.prims as prim_utils
-from isaaclab.curobo_tools_mobile_grasp.curobo_planner import MotionPlanner
+from isaaclab.curobo_mobile.curobo_planner import MotionPlanner
 
 from isaaclab.omron_franka_occupancy import occupancy_map, support_point, get_forward_side_from_support_point_and_yaw
 
@@ -779,9 +779,18 @@ def main():
                 envs_quat = torch.tensor([1, 0, 0, 0], device=sim.device).reshape(1, 4).repeat(num_envs, 1).float()
 
                 for object_name in all_object_rigids:
+                    if object_name in object_transform_dict:
+                        object_position = object_transform_dict[object_name]["position"]
+                        object_rotation = object_transform_dict[object_name]["rotation"]
+                    else:
+                        object_position = np.random.uniform(1000, 2000, (num_envs, 3))
+                        object_rotation = np.zeros((num_envs, 4))
+                        object_rotation[:, 0] = 1
+                        print(f"object {object_name} not found in object_transform_dict, randomly generated position and rotation")
+
                     object_state = torch.zeros(num_envs, 13).to(sim.device)
-                    object_state[..., :3] = torch.tensor(object_transform_dict[object_name]["position"], device=sim.device)
-                    object_state[..., 3:7] = torch.tensor(object_transform_dict[object_name]["rotation"], device=sim.device)
+                    object_state[..., :3] = torch.tensor(object_position, device=sim.device)
+                    object_state[..., 3:7] = torch.tensor(object_rotation, device=sim.device)
                     object_state_pos, object_state_quat = math_utils.combine_frame_transforms(
                         envs_pos, envs_quat,
                         object_state[..., :3], object_state[..., 3:7]
@@ -1737,8 +1746,7 @@ def main():
             obs_dict_pre_step = env.observation_manager.compute()
             
             for key, value in obs_dict_pre_step["policy"].items():
-                if "vis" not in key:
-                    iteration_status[f"obs/{key}"] = value
+                iteration_status[f"obs/{key}"] = value
             
             iteration_status["actions"] = mm_arm_abs_to_base_rel(actions, fixed_support_frame_data_pose)
             
@@ -1793,8 +1801,7 @@ def main():
             dones = terminated | truncated
             
             for key, value in obs_dict["policy"].items():
-                if "vis" not in key:
-                    iteration_status[f"next_obs/{key}"] = value
+                iteration_status[f"next_obs/{key}"] = value
             
             iteration_status["rewards"] = rewards
             iteration_status["dones"] = dones
@@ -1808,26 +1815,21 @@ def main():
                 depth = depth[..., None].repeat(3, axis=2)
                 return depth
             
-            if current_data_idx < 5 and iteration % T_grasp >= T_init:
+            if current_data_idx < total_recording_num and iteration % T_grasp >= T_init:
                 camera_frame_envs = []
                 for env_i in range(min(num_envs, 8)):
                     camera_frame_envs.append(
                         np.concatenate([
-                            # iteration_status["obs/rgb_front"][env_i].cpu().numpy(),
-                            # depth_to_rgb(iteration_status["obs/depth_front"][env_i, :, :, 0].cpu().numpy()),
-                            # iteration_status["obs/rgb_back"][env_i].cpu().numpy(),
-                            # depth_to_rgb(iteration_status["obs/depth_back"][env_i, :, :, 0].cpu().numpy()),
-                            # iteration_status["obs/rgb_left"][env_i].cpu().numpy(),
-                            # depth_to_rgb(iteration_status["obs/depth_left"][env_i, :, :, 0].cpu().numpy()),
-                            # iteration_status["obs/rgb_right"][env_i].cpu().numpy(),
-                            # depth_to_rgb(iteration_status["obs/depth_right"][env_i, :, :, 0].cpu().numpy()),
-                            # iteration_status["obs/rgb_wrist"][env_i].cpu().numpy(),
-                            # depth_to_rgb(iteration_status["obs/depth_wrist"][env_i, :, :, 0].cpu().numpy()),
-                            obs_dict["policy"]["rgb_front_left_vis"][env_i].cpu().numpy(),
-                            obs_dict["policy"]["rgb_front_right_vis"][env_i].cpu().numpy(),
-                            obs_dict["policy"]["rgb_back_left_vis"][env_i].cpu().numpy(),
-                            obs_dict["policy"]["rgb_back_right_vis"][env_i].cpu().numpy(),
-                            obs_dict["policy"]["rgb_top_view"][env_i].cpu().numpy(),
+                            iteration_status["obs/rgb_front"][env_i].cpu().numpy(),
+                            depth_to_rgb(iteration_status["obs/depth_front"][env_i, :, :, 0].cpu().numpy()),
+                            iteration_status["obs/rgb_back"][env_i].cpu().numpy(),
+                            depth_to_rgb(iteration_status["obs/depth_back"][env_i, :, :, 0].cpu().numpy()),
+                            iteration_status["obs/rgb_left"][env_i].cpu().numpy(),
+                            depth_to_rgb(iteration_status["obs/depth_left"][env_i, :, :, 0].cpu().numpy()),
+                            iteration_status["obs/rgb_right"][env_i].cpu().numpy(),
+                            depth_to_rgb(iteration_status["obs/depth_right"][env_i, :, :, 0].cpu().numpy()),
+                            iteration_status["obs/rgb_wrist"][env_i].cpu().numpy(),
+                            depth_to_rgb(iteration_status["obs/depth_wrist"][env_i, :, :, 0].cpu().numpy()),
                         ], axis=1)
                     )
                 camera_frame_envs = np.concatenate(camera_frame_envs, axis=0)
@@ -1856,7 +1858,7 @@ def main():
             if iteration % T_grasp == T_grasp - 1:
                 
                 # Save camera videos for debugging
-                if current_data_idx < 5:
+                if current_data_idx < total_recording_num:
                     cameras_debug_dir = os.path.join(debug_dir, "cameras")
                     os.makedirs(cameras_debug_dir, exist_ok=True)
                     video_path = os.path.join(cameras_debug_dir, f"{current_data_idx:0>3d}_cameras.mp4")

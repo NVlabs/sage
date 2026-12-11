@@ -26,7 +26,7 @@ from curobo.geom.types import (
 )
 import omni.isaac.lab.utils.math as math_utils
 import omni.isaac.core.utils.prims as prim_utils
-from isaaclab.curobo_tools.curobo_ik_planner import IKPlanner
+from isaaclab.curobo_arm.curobo_ik_planner import IKPlanner
 import omni
 from omni.isaac.lab.assets import RigidObject, Articulation
 
@@ -115,7 +115,7 @@ class MotionPlanner:
     def __init__(
         self,
         env=None,
-        robot_file="omron_franka_grasp.yml",
+        robot_file="franka.yml",
         world_file="collision_table.yml",
         collision_checker=False,
         only_paths=None,
@@ -148,11 +148,11 @@ class MotionPlanner:
                 "obb": n_obstacle_cuboids,
                 "mesh": n_obstacle_mesh
             },
-            interpolation_dt=0.05,
+            interpolation_dt=0.015,
             position_threshold=0.1,
             rotation_threshold=0.5,
             # store_debug_in_result=True,
-            num_ik_seeds=8,
+            num_ik_seeds=32,
             # cspace_threshold=0.1,
             collision_activation_distance=collision_avoidance_distance,
             # velocity_scale=[10.0],      # 10x higher velocity limits
@@ -197,9 +197,9 @@ class MotionPlanner:
                           target_position,
                           target_quat,
                           return_ee_pose=True,
-                          jpos_dim=-2):
+                          jpos_dim=7):
 
-        start = JointState.from_position(qpos[..., :-2])
+        start = JointState.from_position(qpos[..., :jpos_dim])
 
         goal = Pose(target_position, target_quat)
 
@@ -208,7 +208,7 @@ class MotionPlanner:
                                             plan_config=MotionGenPlanConfig(
                                                 enable_graph=False,
                                                 max_attempts=2,
-                                                enable_finetune_trajopt=False))
+                                                enable_finetune_trajopt=True))
 
     def plan_motion(
         self,
@@ -216,11 +216,11 @@ class MotionPlanner:
         target_position,
         target_quat,
         return_ee_pose=True,
-        jpos_dim=-2,
+        jpos_dim=7,
         max_attempts=10
     ):
 
-        start = JointState.from_position(qpos[..., :-2])
+        start = JointState.from_position(qpos[..., :jpos_dim])
 
         
         

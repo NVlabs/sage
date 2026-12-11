@@ -27,7 +27,7 @@ python augment/pose_aug_mm_from_layout_with_task.py \
     --layout_id $layout_id
 
 # Step 3: Data generation
-python isaaclab/data_generation_mobile_franka_mobile_manipulation_with_pose_aug.py \
+python isaaclab/datagen_mobile_franka.py \
     --enable_cameras \
     --headless \
     --visualize_figs \
@@ -37,7 +37,7 @@ python isaaclab/data_generation_mobile_franka_mobile_manipulation_with_pose_aug.
     --pose_aug_name ${pose_aug_name}
 
 # Step 4: Step Decomposition
-python isaaclab/data_generation_mobile_manipulation_v7_replay.py \
+python isaaclab/replay_mobile_franka.py \
     --post_fix motion_plan_${layout_id}_${pose_aug_name} \
     --verbose \
     --split_by_stages

@@ -30,7 +30,7 @@ python augment/type_aug_with_pose_aug_from_layout_with_task.py \
 # option 1: 
 # single type candidate
 type_idx=0
-python isaaclab/data_generation_franka_pnp_type_aug_with_pose_aug.py \
+python isaaclab/datagen_franka_pick_place.py \
     --num_envs 4 \
     --layout_id $layout_id \
     --type_aug_name $type_aug_name \
@@ -50,7 +50,7 @@ end_type_idx=64    # Change this to your desired end index (exclusive)
 for type_idx in $(seq $start_type_idx $((end_type_idx-1))); do
     echo "Processing type_idx: $type_idx"
     
-    python isaaclab/data_generation_franka_pnp_type_aug_with_pose_aug.py \
+    python isaaclab/datagen_franka_pick_place.py \
         --num_envs 1 \
         --layout_id $layout_id \
         --type_aug_name $type_aug_name \

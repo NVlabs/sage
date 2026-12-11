@@ -88,7 +88,7 @@ from omni.isaac.lab_tasks.utils.parse_cfg import parse_env_cfg
 
 import omni.isaac.lab.utils.math as math_utils
 import omni.isaac.core.utils.prims as prim_utils
-from isaaclab.curobo_tools.curobo_planner import MotionPlanner
+from isaaclab.curobo_arm.curobo_planner import MotionPlanner
 
 
 def get_grasp_transforms(layout_json_path, target_object_name, base_pos):

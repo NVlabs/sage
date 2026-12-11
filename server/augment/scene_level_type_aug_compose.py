@@ -44,7 +44,7 @@ import copy
 eval_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eval")
 sys.path.insert(0, eval_dir)
 
-from visualize_room_bpy_frames_longest import render_room_circular_video
+from render_room_video import render_room_circular_video
 
 
 def extract_main_color(image_path):

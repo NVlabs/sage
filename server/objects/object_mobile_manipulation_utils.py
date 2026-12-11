@@ -4392,7 +4392,7 @@ def sample_pick_object_pose_with_mobile_franka_occupancy(
     successful_samples = []
     
     batch_size = 20
-    max_reachability_distance = 0.8  # Distance threshold from pose_aug_with_mm_v0.py
+    max_reachability_distance = 0.8  # Distance threshold from pose_aug_mobile_manipulation.py
     
     print(f"Starting sampling with batches of {batch_size} poses per iteration...")
     

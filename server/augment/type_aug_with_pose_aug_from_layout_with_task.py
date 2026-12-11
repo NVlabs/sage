@@ -167,7 +167,7 @@ def pose_augment_type_candidate(
     
     print(f"Generated {len(augmented_layouts_info)} pose-augmented layouts from type candidate {type_candidate_id}")
     
-    # Create output metadata similar to pose_aug_v1_reach.py  
+    # Create output metadata similar to pose_aug_reach.py  
     scene_save_dir = os.path.join(RESULTS_DIR, layout_id)
     type_aug_base_dir = os.path.join(scene_save_dir, type_aug_name, type_candidate_id)
     usd_collection_dir = os.path.join(type_aug_base_dir, f"usd_collection_{pose_aug_name}")

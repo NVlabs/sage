@@ -36,7 +36,7 @@ python augment/scene_level_type_aug_compose.py \
     --type_aug_name $type_aug_name \
     --pose_aug_name aug_pose_group_${pose_group_idx}
 
-python augment/scene_level_type_aug_visualize_room_bpy_frames_circular_cam_sampling_from_file.py \
+python augment/scene_level_type_aug_render.py \
     --layout_id $layout_id \
     --room_id $room_id \
     --type_aug_name $type_aug_name \
