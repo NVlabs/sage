@@ -35,7 +35,6 @@ from dataclasses import asdict
 import random
 import trimesh
 import gc
-import pdb
 from vlm import call_vlm
 from math import ceil
 from objects.object_selection_planner import select_objects
@@ -595,7 +594,6 @@ def _validate_room_stability(scene_save_dir: str, room: Room, layout_aug_id: str
     result_create = create_single_room_layout_scene_from_room(scene_save_dir, room_dict_save_path)
     if not isinstance(result_create, dict) or result_create.get("status") != "success":
         return False
-    # pdb.set_trace()
     result_sim = simulate_the_scene()
     if not isinstance(result_sim, dict) or result_sim.get("status") != "success":
         return False
@@ -625,7 +623,6 @@ def _validate_room_stability_groups(scene_save_dir: str, aug_name: str, room_lis
     result_create = create_room_groups_layouts(scene_save_dir, room_list_save_path)
     if not isinstance(result_create, dict) or result_create.get("status") != "success":
         return False
-    # pdb.set_trace()
     results_sim = simulate_the_scene_groups()
     # print(f"results_sim: {results_sim}")
     if not isinstance(results_sim, dict) or results_sim.get("status") != "success":
@@ -802,7 +799,6 @@ def object_augmentation_pose_object_tree(
                         obj.rotation = old_rot
                         break
                 
-                # pdb.set_trace()
                 if is_stable:
                     accepted = True
                     room_copy = room_copy_ckpt
@@ -1798,7 +1794,6 @@ def object_augmentation_type_single_object_leaf(layout: FloorPlan, room: Room, o
                     obj.rotation = old_rot
                     break
             
-            # pdb.set_trace()
             if is_stable:
                 accepted = True
                 room_copy = room_copy_ckpt
@@ -1951,7 +1946,6 @@ def object_augmentation_type_object_tree(layout: FloorPlan, room: Room, object: 
                         obj_copy.rotation = old_rot
                         break
 
-                # pdb.set_trace()
                 if is_stable:
                     accepted_current = True
                     room_copy = room_copy_ckpt

@@ -23,7 +23,6 @@ from models import FloorPlan
 from utils import dict_to_floor_plan
 from PIL import Image
 import numpy as np
-import pdb
 
 
 def save_ply_from_mesh_dict(mesh_dict, save_path):

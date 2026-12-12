@@ -226,7 +226,6 @@ def pose_augment_type_candidate(
         json.dump(logs, f, indent=4)
     print(f"Logs saved to: {logs_path}")
 
-    # pdb.set_trace()
 
 
 def pose_augment_all_type_candidates(

@@ -12,590 +12,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from physics_critics import critique_room
-import sys
-from tkinter import N
-sys.path.append("objects")
-import pdb
-import uuid
-from datetime import datetime
+"""SAGE layout MCP server. Multi-room scenes (apartments, offices) from one text prompt.
+
+Shared code and state live in layout_core.py; this file holds what differs."""
+import layout_core as core
+from layout_core import *  # noqa: F401,F403  (shared code; keeps this module's public names)
+from layout_core import mcp
 import asyncio
-mcp_init_id = str(datetime.now().strftime("%Y%m%d_%H%M%S"))+"_"+str(uuid.uuid4())[:8]
-def get_mcp_init_id():
-    global mcp_init_id
-    return mcp_init_id
-
-from vlm import call_vlm
-from sage_llm import LLMError, get_role
-
-from typing import Optional, List, Dict, Any
-import json
-import os
-from dataclasses import asdict
-from mcp.server.fastmcp import FastMCP, Context, Image
-from constants import RESULTS_DIR
-from pathlib import Path
-# Import modules
-from models import FloorPlan, Room, Object, Point3D, Dimensions, Euler
-from llm_client import (
-    call_llm_for_rooms_with_validation,
-    call_llm_for_doors_windows,
-    call_llm_for_doors_windows_graph_based
-)
-from validation import (
-    validate_room_layout, 
-    validate_llm_response_structure, 
-    validate_door_window_placement, 
-    validate_room_structure_issues,
-    validate_door_window_issues,
-    check_door_window_integrity,
-    check_room_overlap,
-)
-from layout_parser import (
-    parse_llm_response_to_floor_plan, 
-    parse_rooms_only_to_floor_plan,
-    add_doors_windows_to_floor_plan
-)
-from correction import (
-    generate_detailed_correction_prompt, 
-    correct_door_window_integrity,
-    correct_layout_issues,
-    aggressive_layout_correction
-)
-from utils import (
-    extract_wall_side_from_id,
-    get_room_priorities_from_claude,
-    calculate_room_reduction,
-    export_layout_to_json,
-    export_layout_to_mesh,
-    dict_to_floor_plan,
-    generate_unique_id,
-    export_layout_to_mesh_dict_list,
-)
-from objects.object_selection_planner import (
-    select_objects
-)
-from objects.object_placement_planner import (
-    place_objects
-)
-from isaacsim.isaac_mcp.server import (
-    get_isaac_connection,
-    create_room_layout_scene,
-    simulate_the_scene,
-    create_robot,
-    move_robot_to_target,
-    create_physics_scene,
-    get_room_layout_scene_usd,
-    create_single_room_layout_scene,
-    get_room_layout_scene_usd_separate_from_layout
-)
-import copy
-from floor_plan_materials.room_material import MaterialSelector
-from foundation_models import get_clip_models
-import shutil
-from floor_plan_materials.door_material import DoorMaterialSelector
-import glob
-import numpy as np
-from constants import SERVER_ROOT_DIR, PHYSICS_CRITIC_ENABLED, SEMANTIC_CRITIC_ENABLED
-from utils import extract_json_from_response
-from floor_plan_materials.flux_generator import (
-    generate_image_from_prompt
-)
-from floor_plan_materials.material_generator import (
-    material_generate_from_prompt
-)
-from isaaclab.correct_mobile_franka import (
-    correct_mobile_franka_standalone,
-    robot_task_feasibility_correction_for_room_standalone
-)
-import hashlib
-
-# Global variable to store the current layout
-current_layout: Optional[FloorPlan] = None
-room_num_calls: Dict = {}
-policy_analysis: Dict = {}
-occupancy_ratio: float = 45
-
-# Initialize FastMCP server
-mcp = FastMCP(f"layout_{os.environ.get('SLURM_JOB_ID')}")
-
-# get room calls description
-def get_room_num_calls_description(room_num_calls: Dict) -> str:
-    """
-    Get room calls description
-    """
-    global current_layout
-
-    max_room_num_calls = 4
-    
-    if not room_num_calls:
-        return "No room decoration calls recorded yet."
-    
-    # Build description parts
-    description_parts = []
-    
-    # Part 1: Per room call iterations
-    description_parts.append("Room Decoration Call Summary:")
-    
-    # Get room type information from current layout
-    room_types = {}
-    if current_layout and current_layout.rooms:
-        room_types = {room.id: room.room_type for room in current_layout.rooms}
-    
-    # Sort rooms by number of calls (ascending) to highlight under-decorated rooms
-    sorted_rooms = sorted(room_num_calls.items(), key=lambda x: x[1])
-    
-    for room_id, call_count in sorted_rooms:
-        room_type = room_types.get(room_id, "Unknown")
-        description_parts.append(f"  • {room_type} ({room_id}): {call_count} iterations")
-    
-    # Part 2: Suggestions for rooms lacking calls
-    under_decorated_rooms = [
-        (room_id, call_count, room_types.get(room_id, "Unknown")) 
-        for room_id, call_count in sorted_rooms 
-        if call_count <= max_room_num_calls - 1
-    ]
-    
-    if under_decorated_rooms:
-        description_parts.append("\nSuggested Actions for Under-Decorated Rooms:")
-        for room_id, call_count, room_type in under_decorated_rooms:
-            if call_count == 0:
-                description_parts.append(f"  • {room_type} ({room_id}): No furniture yet - use tools with room_id '{room_id}' to add essential furniture")
-            elif call_count <= max_room_num_calls - 1:
-                description_parts.append(f"  • {room_type} ({room_id}): Basic furniture only -  use tools with room_id '{room_id}' more for enhancements")
-    else:
-        description_parts.append("\nAll rooms have been decorated with multiple iterations.")
-    
-    return "\n".join(description_parts)
-
-def get_descendants_description(target_object: Object, all_objects: List[Object]) -> str:
-    """
-    Find all descendants of target_object in all_objects and return a description.
-    Descendants are objects that are placed on target_object directly or indirectly.
-    
-    Returns a string with the count and object IDs of descendants.
-    """
-    descendants = []
-    
-    # Find all descendants by checking if each object's placement chain leads to target_object
-    for obj in all_objects:
-        if obj.id == target_object.id:
-            # Skip the target object itself
-            continue
-        
-        # Trace up the placement hierarchy to see if this object depends on target_object
-        current_obj = obj
-        while True:
-            # If we've reached the base placement (floor or wall), this object is not a descendant
-            if current_obj.place_id == "floor" or current_obj.place_id == "wall":
-                break
-            
-            # If the current object is placed on target_object, it's a descendant
-            if current_obj.place_id == target_object.id:
-                descendants.append(obj.id)
-                break
-            
-            # Find the parent object and continue tracing up
-            parent_obj = next((o for o in all_objects if o.id == current_obj.place_id), None)
-            if parent_obj is None:
-                # Parent not found, can't continue tracing
-                break
-            current_obj = parent_obj
-    
-    # Format the result
-    if not descendants:
-        return "No objects on top of this object."
-    
-    count = len(descendants)
-    ids_str = ", ".join(descendants)
-    if count == 0:
-        return "No objects on top of this object."
-    return f"Object on top: Totally {count} object{'s' if count > 1 else ''} ({ids_str})"
-
-def annotate_top_down_view_with_objects(rgb_image, room):
-    """
-    Annotate the top-down view image with bounding boxes and arrows for objects.
-    
-    Args:
-        rgb_image: numpy array of the rendered top-down view (uint8, shape HxWx3)
-        room: Room object containing the objects to annotate
-    
-    Returns:
-        Annotated numpy array image
-    """
-    from PIL import Image as PILImage, ImageDraw, ImageFont
-    
-    # Convert numpy array to PIL Image
-    img = PILImage.fromarray(rgb_image)
-    draw = ImageDraw.Draw(img)
-    
-    # Get image dimensions
-    img_height, img_width = rgb_image.shape[:2]
-    
-    # Room dimensions in meters
-    room_width_m = room.dimensions.width
-    room_length_m = room.dimensions.length
-    
-    # Scale factors to convert from meters to pixels
-    scale_x = img_width / room_width_m
-    scale_y = img_height / room_length_m
-    
-    # Try to load a font, fall back to default if not available
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
-        small_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 12)
-    except:
-        font = ImageFont.load_default()
-        small_font = ImageFont.load_default()
-    
-    # Draw coordinate axes at very bottom-left corner
-    # Draw X axis (red) pointing right
-    axis_length = 50
-    axis_offset = 5  # Very small offset from edge
-    draw.line([(axis_offset, img_height - axis_offset), 
-               (axis_offset + axis_length, img_height - axis_offset)], 
-              fill='red', width=3)
-    draw.text((axis_offset + axis_length + 5, img_height - axis_offset - 8), 
-              'X', fill='red', font=font)
-    
-    # Draw Y axis (green) pointing up
-    draw.line([(axis_offset, img_height - axis_offset), 
-               (axis_offset, img_height - axis_offset - axis_length)], 
-              fill='green', width=3)
-    draw.text((axis_offset + 5, img_height - axis_offset - axis_length - 5), 
-              'Y', fill='green', font=font)
-    
-    # Draw origin label
-    draw.text((axis_offset + 10, img_height - axis_offset - 20), 
-              '[0,0]', fill='white', font=small_font)
-    
-    
-    
-    # Annotate each object
-    for obj in room.objects:
-
-        
-        # Get object position relative to room
-        obj_x = obj.position.x - room.position.x  # meters
-        obj_y = obj.position.y - room.position.y  # meters
-        
-        # Convert to pixel coordinates (origin at bottom-left)
-        pixel_x = obj_x * scale_x
-        pixel_y = img_height - (obj_y * scale_y)  # Flip Y axis
-        
-        # Get object dimensions
-        obj_width = obj.dimensions.width
-        obj_length = obj.dimensions.length
-        
-        # Handle rotation - adjust bounding box dimensions
-        rotation = obj.rotation.z
-        if rotation == 0 or rotation == 180:
-            bbox_width_px = obj_width * scale_x
-            bbox_length_px = obj_length * scale_y
-        elif rotation == 90 or rotation == 270:
-            bbox_width_px = obj_length * scale_x
-            bbox_length_px = obj_width * scale_y
-        else:
-            # For non-standard rotations, use the maximum extent
-            bbox_width_px = obj_width * scale_x
-            bbox_length_px = obj_length * scale_y
-        
-        # Calculate bounding box corners (centered at object position)
-        x1 = pixel_x - bbox_width_px / 2
-        y1 = pixel_y - bbox_length_px / 2
-        x2 = pixel_x + bbox_width_px / 2
-        y2 = pixel_y + bbox_length_px / 2
-        
-
-        label = obj.type
-        if obj.place_id == "floor" or obj.place_id == "wall":
-            # Draw bounding box in blue
-            draw.rectangle([x1, y1, x2, y2], outline='blue', width=5)
-        
-        
-        
-        # Draw arrow to indicate facing direction (red)
-        arrow_length = min(45, bbox_width_px * 1.8, bbox_length_px * 1.8)
-        arrow_width = 8
-
-        head_length = 20
-        head_width = 10
-        
-        # Calculate arrow direction based on rotation
-        # Default facing is +Y direction (rotation = 0)
-        if rotation == 0:
-            # Face +Y (up in image, which is negative pixel Y)
-            arrow_end_x = pixel_x
-            arrow_end_y = pixel_y - (arrow_length - head_length)
-
-            arrow_end_x_stick = pixel_x
-            arrow_end_y_stick = pixel_y - arrow_length
-        elif abs(rotation - 90) < 1:
-            # Face -X (left)
-            arrow_end_x = pixel_x - (arrow_length - head_length)
-            arrow_end_y = pixel_y
-
-            arrow_end_x_stick = pixel_x - arrow_length
-            arrow_end_y_stick = pixel_y
-        elif abs(rotation - 180) < 1:
-            # Face -Y (down in image, which is positive pixel Y)
-            arrow_end_x = pixel_x
-            arrow_end_y = pixel_y + (arrow_length - head_length)
-
-            arrow_end_x_stick = pixel_x
-            arrow_end_y_stick = pixel_y + arrow_length
-        elif abs(rotation - 270) < 1:
-            # Face +X (right)
-            arrow_end_x = pixel_x + (arrow_length - head_length)
-            arrow_end_y = pixel_y
-
-            arrow_end_x_stick = pixel_x + arrow_length
-            arrow_end_y_stick = pixel_y
-        else:
-            # For other angles, calculate based on rotation in radians
-            rotation_rad = np.radians(rotation)
-            # Default is +Y, so we start with angle pointing up (90 degrees in standard coords)
-            arrow_end_x = pixel_x + (arrow_length - head_length) * np.sin(rotation_rad)
-            arrow_end_y = pixel_y - (arrow_length - head_length) * np.cos(rotation_rad)
-
-            arrow_end_x_stick = pixel_x + arrow_length * np.sin(rotation_rad)
-            arrow_end_y_stick = pixel_y - arrow_length * np.cos(rotation_rad)
-        # Draw arrow line
-        if obj.place_id == "floor":
-        # if obj.place_id == "floor" or obj.place_id == "wall":
-            draw.line([(pixel_x, pixel_y), (arrow_end_x, arrow_end_y)], 
-                    fill='red', width=arrow_width)
-        
-            # Draw arrow head
-            # Calculate perpendicular vectors for arrow head
-            dx = arrow_end_x_stick - pixel_x
-            dy = arrow_end_y_stick - pixel_y
-            length = np.sqrt(dx**2 + dy**2)
-            if length > 0:
-                dx /= length
-                dy /= length
-                # Arrow head points
-                
-                # Back from tip
-                base_x = arrow_end_x_stick - dx * head_length
-                base_y = arrow_end_y_stick - dy * head_length
-                # Perpendicular
-                perp_x = -dy * head_width
-                perp_y = dx * head_width
-                # Triangle points
-                p1 = (arrow_end_x_stick, arrow_end_y_stick)
-                p2 = (base_x + perp_x, base_y + perp_y)
-                p3 = (base_x - perp_x, base_y - perp_y)
-                draw.polygon([p1, p2, p3], fill='red', outline='black')
-
-        if obj.place_id == "floor" or obj.place_id == "wall":
-            # Draw text with blue background
-            # Get text bounding box
-            text_bbox = draw.textbbox((pixel_x, pixel_y), label, font=small_font, anchor='mb')
-            # Add padding to the background rectangle
-            padding = 2
-            text_bg_bbox = [
-                text_bbox[0] - padding,
-                text_bbox[1] - padding,
-                text_bbox[2] + padding,
-                text_bbox[3] + padding
-            ]
-            # Draw blue rectangle background
-            draw.rectangle(text_bg_bbox, fill='blue')
-            # Draw text on top
-            draw.text((pixel_x, pixel_y), label, fill='white', font=small_font, 
-                        anchor='mb')
-
-                
-    # Draw coordinate grid every 1 meter
-    grid_color = (200, 200, 200)  # Light gray, more visible
-    label_color = (255, 255, 255)  # White for labels
-    bg_color = (0, 0, 0)  # Black background for labels
-    
-    # Draw vertical grid lines (parallel to Y axis) every 1 meter along X
-    for x_m in range(0, int(room_width_m) + 1):
-        pixel_x = x_m * scale_x
-        draw.line([(pixel_x, 0), (pixel_x, img_height)], 
-                  fill=grid_color, width=2)
-        # # Add numeric labels along the bottom (X axis)
-        # if x_m > 0:  # Skip 0 since we already have origin label
-        #     text = str(x_m)
-        #     bbox = draw.textbbox((pixel_x - 5, img_height - 25), text, font=small_font)
-        #     draw.rectangle(bbox, fill=bg_color)
-        #     draw.text((pixel_x - 5, img_height - 25), 
-        #               text, fill=label_color, font=small_font)
-    
-    # Draw horizontal grid lines (parallel to X axis) every 1 meter along Y
-    for y_m in range(0, int(room_length_m) + 1):
-        pixel_y = img_height - (y_m * scale_y)  # Flip Y axis
-        draw.line([(0, pixel_y), (img_width, pixel_y)], 
-                  fill=grid_color, width=2)
-        # Add numeric labels along the left side (Y axis)
-        # if y_m > 0:  # Skip 0 since we already have origin label
-        #     text = str(y_m)
-        #     bbox = draw.textbbox((10, pixel_y - 10), text, font=small_font)
-        #     draw.rectangle(bbox, fill=bg_color)
-        #     draw.text((10, pixel_y - 10), 
-        #               text, fill=label_color, font=small_font)
-    
-    # Add coordinate labels at every grid intersection
-    for x_m in range(0, int(room_width_m) + 1):
-        for y_m in range(0, int(room_length_m) + 1):
-            if x_m == 0 and y_m == 0:
-                continue  # Skip origin, already labeled
-            
-            pixel_x = x_m * scale_x + 10
-            pixel_y = max(10, img_height - (y_m * scale_y) - 10)  # Flip Y axis
-            
-            text = f"({x_m},{y_m})"
-            # Calculate text position (centered on intersection)
-            bbox = draw.textbbox((pixel_x, pixel_y), text, font=small_font, anchor="mm")
-            draw.rectangle(bbox, fill=bg_color)
-            draw.text((pixel_x, pixel_y), text, fill=label_color, font=small_font, anchor="mm")
-    
-    # Convert back to numpy array
-    return np.array(img)
 
 
-
-def get_object_description_list(objects: List[Object], add_object_descendants=False) -> List[str]:
-    """
-    Get object description list
-    """
-    return [
-        f"{obj.type} (ID: {obj.id}; Description: {obj.description}); Placed on {obj.place_id}; \
-            {f'{get_descendants_description(obj, objects)}' if (add_object_descendants and (obj.place_id == 'floor' or obj.place_id == 'wall')) else ''};\n" for obj in objects
-    ]
-
-
-def dict2str(d, indent=0):
-    """
-    Convert a dictionary into a formatted string.
-
-    Parameters:
-    - d: dict, the dictionary to convert.
-    - indent: int, the current indentation level (used for nested structures).
-
-    Returns:
-    - str: The string representation of the dictionary.
-    """
-    if not isinstance(d, dict):
-        raise ValueError("Input must be a dictionary")
-
-    result = []
-    indent_str = " " * (indent * 4)  # Indentation for nested levels
-
-    for key, value in d.items():
-        if isinstance(value, dict):
-            # Recursively handle nested dictionaries
-            result.append(
-                f"{indent_str}{key}: {{\n{dict2str(value, indent + 1)}\n{indent_str}}}"
-            )
-        elif isinstance(value, list):
-            # Handle lists
-            # list_str = ", ".join(
-            #     dict2str(item, indent + 1) if isinstance(item, dict) else str(item)
-            #     for item in value
-            # )
-            list_str = ", ".join(
-                dict2str(item, indent + 1)
-                if isinstance(item, dict)
-                else f"{item:.2f}"
-                if isinstance(item, float)
-                else str(item)
-                for item in value
-            )
-            result.append(f"{indent_str}{key}: [{list_str}]")
-        else:
-            # Handle other types
-            result.append(f"{indent_str}{key}: {repr(value)}")
-
-    return "{" + ",\n".join(result) + "}"
-
-
-
-def get_object_description_list_with_relation(objects):
-    """
-    Get object description list
-    """
-    object_dict = {}
-    def map_constraint_name_to_description(constraint_name):
-        if constraint_name == "edge":
-            return "against wall"
-        if constraint_name == "middle":
-            return "placed in"
-        else:
-            return constraint_name
-    for obj in objects:
-        other_relationships = [[map_constraint_name_to_description(constraint["constraint"]), constraint.get("target", obj.id[:len("room_xxxxxxxx")])] for constraint in obj.placement_constraints[-1]] if obj.placement_constraints else []
-        object_dict[obj.id] = {
-            "location": [f"{obj.position.x:.2f}", f"{obj.position.y:.2f}", f"{obj.position.z:.2f}"],
-            "rotation": [f"{np.radians(obj.rotation.x):.2f}", f"{np.radians(obj.rotation.y):.2f}", f"{(np.radians(obj.rotation.z + 90) % 360):.2f}"],
-            "size": [f"{obj.dimensions.width:.2f}", f"{obj.dimensions.length:.2f}", f"{obj.dimensions.height:.2f}"],
-            "relation": [["on top of", obj.place_id]] + other_relationships
-        }
-    return object_dict
-
-
-def get_object_description_list_detailed(objects, add_object_descendants=False):
-    """
-    Get object description list
-    """
-    return [
-        f"Object {obj_i+1}: {obj.id[len('room_xxxxxxxx_'):]}; ({obj.description}); placed on {obj.place_id}; \
-            {f'{get_descendants_description(obj, objects)}' if (add_object_descendants and (obj.place_id == 'floor' or obj.place_id == 'wall')) else ''};\n"
-        for obj_i, obj in enumerate(objects)
-    ]
-
-def get_room_description(room):
-    """
-    Get room description
-    """
-    # objects_description = get_object_description_list_detailed(room.objects, add_object_descendants=True)
-    # objects_description = "\n".join(objects_description)
-    objects_description = dict2str(get_object_description_list_with_relation(room.objects))
-    # walls_description = "\n".join([f"Wall {i+1}: from [{wall.start_point.x:.2f}, {wall.start_point.y:.2f}] to [{wall.end_point.x:.2f}, {wall.end_point.y:.2f}]" for i, wall in enumerate(room.walls)])
-    # windows_description = "\n".join([f"Window {i+1}: {window.width}m x {window.height}m" for i, window in enumerate(room.windows)])
-    # doors_description = "\n".join([f"Door {i+1}: {door.width}m x {door.height}m" for i, door in enumerate(room.doors)])
-    room_description = f"Room Type: {room.room_type}\nRoom Dimensions: {room.dimensions.width}m x {room.dimensions.length}m x {room.dimensions.height}m\nObjects: {objects_description}"
-    return room_description
-
-
-def get_failed_placements_description(failed_to_be_placed_objects: List[Object]) -> str:
-    """
-    Get failed placements description
-    """
-    return [
-        f"{obj.type} (ID: {obj.id}; Description: {obj.description}) failed to be placed on {obj.place_id}; Try to change the placement location and place it on a different location on {obj.place_id} if possible; If it's not the first time of failure, no retry of placement is needed."
-        for obj in failed_to_be_placed_objects
-    ]
-
-def get_child_objects_removed_reminder(child_objects_removed: List[Dict[str, str]]) -> str:
-    """
-    Get reminder message for child objects that were removed during movement.
-    These objects may need to be placed back if necessary.
-    
-    Args:
-        child_objects_removed: List of dicts with 'id' and 'type' keys
-        
-    Returns:
-        A string reminder message about removed objects
-    """
-    if not child_objects_removed:
-        return "No child objects were removed during this movement operation."
-    
-    object_descriptions = [
-        f"{obj['type']} (ID: {obj['id']})"
-        for obj in child_objects_removed
-    ]
-    
-    if len(object_descriptions) == 1:
-        return f"⚠️ Child object removed: {object_descriptions[0]}. This object was placed on the moved object and has been removed. Consider placing it back in the room if needed."
-    else:
-        objects_list = ", ".join(object_descriptions)
-        return f"⚠️ Child objects removed: {objects_list}. These objects were placed on the moved object and have been removed. Consider placing them back in the room if needed."
-
-# Material selection helper functions
 async def select_materials_for_rooms(floor_plan: FloorPlan) -> FloorPlan:
     """
     Select appropriate materials for floors and walls in all rooms of the floor plan.
@@ -615,7 +40,7 @@ async def select_materials_for_rooms(floor_plan: FloorPlan) -> FloorPlan:
         # Get material descriptions from Claude for each room
         material_descriptions = await get_material_descriptions_from_claude(floor_plan)
 
-        layout_id = current_layout.id
+        layout_id = core.current_layout.id
         material_save_dir = os.path.join(RESULTS_DIR, layout_id, "materials")
         os.makedirs(material_save_dir, exist_ok=True)
         
@@ -690,8 +115,6 @@ async def select_materials_for_rooms(floor_plan: FloorPlan) -> FloorPlan:
             for wall in room.walls:
                 wall.material = "drywall"
         return floor_plan
-
-
 
 
 async def get_material_descriptions_from_claude(floor_plan: FloorPlan) -> Dict[str, Dict[str, Dict[str, any]]]:
@@ -888,7 +311,6 @@ Focus on visual details for realistic AI texture generation."""
         return {}
 
 
-
 def get_default_material_description(room_type: str) -> Dict[str, str]:
     """
     Get default material descriptions based on room type.
@@ -937,6 +359,7 @@ def get_default_material_description(room_type: str) -> Dict[str, str]:
             'floor': 'hardwood flooring',
             'wall': 'painted drywall'
         }
+
 
 async def enrich_input_text_with_architectural_details(input_text: str) -> str:
     """
@@ -1041,242 +464,6 @@ Transform the request focusing on rectangular rooms, clear connections, and entr
         print(f"Warning: Error during input enrichment: {e}. Using original text.")
         return input_text
 
-async def generate_room_structure(input_text: str) -> str:
-    """
-    Generate room structure only (walls, no doors/windows) from text description using Claude Sonnet 4.
-    This is the first stage of the new staged layout generation process.
-    
-    Args:
-        input_text: Natural language description of the desired room layout
-        
-    Returns:
-        JSON string containing the generated room structure information
-    """
-    global current_layout
-    
-    try:
-        # Validate input
-        if not input_text or not input_text.strip():
-            return json.dumps({
-                "success": False, 
-                "error": "Input text cannot be empty"
-            })
-        
-        # Call Claude to generate room structure with validation
-        llm_response = await call_llm_for_rooms_with_validation(input_text, max_attempts=1)
-        
-        # Validate LLM response structure
-        if not isinstance(llm_response, dict) or "rooms" not in llm_response:
-            return json.dumps({
-                "success": False,
-                "error": "Invalid response structure from Claude API"
-            })
-        
-        if not llm_response["rooms"]:
-            return json.dumps({
-                "success": False,
-                "error": "No rooms generated in the layout"
-            })
-        
-        # Parse response into data structures with error handling
-        try:
-            current_layout = parse_rooms_only_to_floor_plan(llm_response, input_text)
-        except ValueError as parse_error:
-                    return json.dumps({
-                        "success": False,
-                "error": f"Failed to generate room structure. Parse error: {str(parse_error)}"
-                    })
-        
-        # Check if there were validation warnings
-        validation_warning = llm_response.get("validation_warning")
-        
-        # Return summary
-        summary = {
-            "success": True,
-            "stage": "room_structure_only",
-            "layout_id": current_layout.id,
-            "num_rooms": len(current_layout.rooms),
-            "layout_type": "single_room" if len(current_layout.rooms) == 1 else "multi_room",
-            "total_area": current_layout.total_area,
-            "building_style": current_layout.building_style,
-            "description": current_layout.description,
-            "rooms": [
-                {
-                    "id": room.id, 
-                    "type": room.room_type, 
-                    "area": room.dimensions.width * room.dimensions.length,
-                    "dimensions": f"{room.dimensions.width:.1f}m × {room.dimensions.length:.1f}m",
-                    "position": f"({room.position.x:.1f}, {room.position.y:.1f}, {room.position.z:.1f})",
-                    "doors": 0,  # No doors in this stage
-                    "windows": 0  # No windows in this stage
-                } for room in current_layout.rooms
-            ],
-            "api_info": {
-                "model_used": get_role("text").label,
-                "generated_from": input_text
-            },
-            "next_steps": [
-                "Run 'validate_current_layout()' to check for room overlaps and connectivity",
-                "If valid, run 'add_doors_windows()' to complete the layout",
-                "If issues found, run 'correct_layout_issues()' to fix room positioning"
-            ]
-        }
-        
-        # Add appropriate messaging based on layout type
-        if len(current_layout.rooms) == 1:
-            summary["message"] = f"🏗️ Room structure generated: {current_layout.rooms[0].room_type} (doors/windows will be added next)"
-        else:
-            summary["message"] = f"🏗️ Multi-room structure generated with {len(current_layout.rooms)} rooms (doors/windows will be added next)"
-        
-        # Add validation warning if present
-        if validation_warning:
-            summary["validation_warning"] = validation_warning
-        
-        return json.dumps(summary, indent=2)
-        
-    except ValueError as e:
-        # Handle API key and other configuration errors
-        if "ANTHROPIC_API_KEY" in str(e):
-            return json.dumps({
-                "success": False, 
-                "error": "Anthropic API key not found. Please set the ANTHROPIC_API_KEY environment variable."
-            })
-        else:
-            return json.dumps({
-                "success": False, 
-                "error": f"Configuration error: {str(e)}"
-            })
-    except Exception as e:
-        return json.dumps({
-            "success": False, 
-            "error": f"Room structure generation failed: {str(e)}"
-        })
-
-
-async def add_doors_windows() -> str:
-    """
-    Add doors and windows to the current room structure using Claude Sonnet 4.
-    This is the second stage of the staged layout generation process.
-    
-    Returns:
-        JSON string containing the updated layout information with doors and windows
-    """
-    global current_layout
-    
-    if current_layout is None:
-        return json.dumps({
-            "error": "No room structure has been generated yet. Use 'generate_room_structure()' first."
-        })
-    
-    try:
-        # Check if doors/windows already exist
-        has_doors_or_windows = any(room.doors or room.windows for room in current_layout.rooms)
-        if has_doors_or_windows:
-            return json.dumps({
-                "success": False,
-                "error": "Current layout already has doors or windows. Use 'clear_layout()' and regenerate to modify door/window placement."
-            })
-        
-        # Convert current room structure to format for Claude
-        rooms_data = []
-        for room in current_layout.rooms:
-            room_data = {
-                "room_type": room.room_type,
-                "dimensions": {
-                    "width": room.dimensions.width,
-                    "length": room.dimensions.length,
-                    "height": room.dimensions.height
-                },
-                "position": {
-                    "x": room.position.x,
-                    "y": room.position.y,
-                    "z": room.position.z
-                }
-            }
-            rooms_data.append(room_data)
-        
-        # Call Claude to add doors and windows
-        print("🔍 Stage 4: Adding doors and windows with traffic flow analysis...", file=sys.stderr)
-        doors_windows_response = await call_llm_for_doors_windows_graph_based(rooms_data, current_layout.created_from_text)
-        
-        # Extract debug information
-        debug_info = doors_windows_response.get("debug_info", {})
-        
-        # Validate the response
-        if not isinstance(doors_windows_response, dict) or "rooms" not in doors_windows_response:
-            return json.dumps({
-                "success": False,
-                "error": "Invalid doors/windows response structure from Claude API",
-                "debug_info": debug_info
-            })
-        
-        # Add doors and windows to the current floor plan
-        print("🔍 Stage 4: Adding doors and windows to the current floor plan...", file=sys.stderr)
-        try:
-            current_layout = add_doors_windows_to_floor_plan(current_layout, doors_windows_response)
-        except ValueError as e:
-            return json.dumps({
-                "success": False,
-                "error": f"Failed to add doors and windows: {str(e)}",
-                "debug_info": debug_info
-            })
-        
-        # Return updated summary
-        summary = {
-            "success": True,
-            "stage": "complete_layout",
-            "layout_id": current_layout.id,
-            "num_rooms": len(current_layout.rooms),
-            "layout_type": "single_room" if len(current_layout.rooms) == 1 else "multi_room",
-            "total_area": current_layout.total_area,
-            "building_style": current_layout.building_style,
-            "description": current_layout.description,
-            "rooms": [
-                {
-                    "id": room.id, 
-                    "type": room.room_type, 
-                    "area": room.dimensions.width * room.dimensions.length,
-                    "dimensions": f"{room.dimensions.width:.1f}m × {room.dimensions.length:.1f}m",
-                    "position": f"({room.position.x:.1f}, {room.position.y:.1f}, {room.position.z:.1f})",
-                    "doors": len(room.doors),
-                    "windows": len(room.windows)
-                } for room in current_layout.rooms
-            ],
-            "door_window_summary": {
-                "total_doors": sum(len(room.doors) for room in current_layout.rooms),
-                "total_windows": sum(len(room.windows) for room in current_layout.rooms),
-                "rooms_with_doors": sum(1 for room in current_layout.rooms if room.doors),
-                "rooms_with_windows": sum(1 for room in current_layout.rooms if room.windows)
-            },
-            "api_info": {
-                "model_used": get_role("text").label,
-                "generated_from": current_layout.created_from_text
-            },
-            "debug_info": debug_info,
-            "next_steps": [
-                "Run 'validate_current_layout()' to ensure doors/windows are properly placed",
-                "Use 'visualize_current_layout()' to see the complete layout",
-                "Use 'generate_room_layout()' to regenerate if any issues are found"
-            ]
-        }
-        
-        # Add appropriate messaging based on layout type
-        door_count = sum(len(room.doors) for room in current_layout.rooms)
-        window_count = sum(len(room.windows) for room in current_layout.rooms)
-        
-        if len(current_layout.rooms) == 1:
-            summary["message"] = f"✅ Complete layout: {current_layout.rooms[0].room_type} with {door_count} doors and {window_count} windows"
-        else:
-            summary["message"] = f"✅ Complete multi-room layout with {door_count} doors and {window_count} windows across {len(current_layout.rooms)} rooms"
-        
-        return json.dumps(summary, indent=2)
-        
-    except Exception as e:
-        return json.dumps({
-            "success": False, 
-            "error": f"Adding doors and windows failed: {str(e)}",
-            "debug_info": debug_info if 'debug_info' in locals() else {}
-        })
 
 def generate_scene_requirements(input_text: str, rooms_info: List[Dict] = None) -> Dict[str, str]:
     """
@@ -1293,8 +480,6 @@ def generate_scene_requirements(input_text: str, rooms_info: List[Dict] = None) 
         Dictionary mapping room_id to scene_requirements string.
         For single rooms, returns {"default": scene_requirements_string}
     """
-    global current_layout
-    global policy_analysis
 
     print(f"Generating scene requirements for the layout input {input_text}...", file=sys.stderr)
     
@@ -1485,7 +670,7 @@ Generate at least 20 diverse object proposals."""
     # Transform the collected data into a natural language paragraph
     # Ensure room_type has a fallback value
     if not room_type:
-        room_type = current_layout.rooms[0].room_type if current_layout and current_layout.rooms else "room"
+        room_type = core.current_layout.rooms[0].room_type if core.current_layout and core.current_layout.rooms else "room"
     if not room_size:
         room_size = "medium-sized"
     if not style:
@@ -1590,7 +775,7 @@ Generate at least 20 diverse object proposals."""
     print(f"✅ Scene requirements generated: {len(scene_requirements)} characters, {len(all_object_proposals)} object proposals", file=sys.stderr)
     return scene_requirements
 
-@mcp.tool()
+
 async def generate_room_layout(input_text: str) -> str:
     """
 
@@ -1607,7 +792,6 @@ async def generate_room_layout(input_text: str) -> str:
     Returns:
         JSON string containing the generated layout information and the scene object proposals
     """
-    global current_layout
     
     try:
         # Stage 0: Enrich the input text with Claude API to get more architectural details
@@ -1632,7 +816,7 @@ async def generate_room_layout(input_text: str) -> str:
                 'type': room.room_type,
                 'dimensions': f"{room.dimensions.width:.1f}m × {room.dimensions.length:.1f}m"
             }
-            for room in current_layout.rooms
+            for room in core.current_layout.rooms
         ]
         scene_requirements_dict = generate_scene_requirements(input_text, rooms_info)
         print(f"✅ Scene requirements generated for {len(scene_requirements_dict)} room(s)", file=sys.stderr)
@@ -1644,14 +828,14 @@ async def generate_room_layout(input_text: str) -> str:
         # Stage 3.5: Select materials for every room
         print("🏗️ Stage 3.5: Selecting materials for floors and walls...", file=sys.stderr)
         try:
-            current_layout = await select_materials_for_rooms(current_layout)
-            print(f"✅ Materials selected for {len(current_layout.rooms)} rooms", file=sys.stderr)
+            core.current_layout = await select_materials_for_rooms(core.current_layout)
+            print(f"✅ Materials selected for {len(core.current_layout.rooms)} rooms", file=sys.stderr)
         except Exception as e:
             print(f"⚠️ Material selection failed: {e}. Using default materials.", file=sys.stderr)
         
         # Pre-Stage 4 Check: Remove any existing doors/windows from room structure
         doors_windows_removed = []
-        for room in current_layout.rooms:
+        for room in core.current_layout.rooms:
             if room.doors or room.windows:
                 doors_windows_removed.append({
                     "room": room.room_type,
@@ -1665,13 +849,13 @@ async def generate_room_layout(input_text: str) -> str:
         # Stage 4: Add doors and windows
 
         # save a copy of the current layout
-        current_layout_copy = copy.deepcopy(current_layout)
+        current_layout_copy = copy.deepcopy(core.current_layout)
 
         total_attempts = 0
 
         while True:
 
-            current_layout = copy.deepcopy(current_layout_copy)
+            core.current_layout = copy.deepcopy(current_layout_copy)
 
             print("🏗️ Stage 4: Adding doors and windows...", file=sys.stderr)
             doors_windows_result = await add_doors_windows()
@@ -1687,7 +871,7 @@ async def generate_room_layout(input_text: str) -> str:
             # Convert current layout to room data format for integrity check
             print("🔍 Post-Stage 4 Check: Verifying door/window integrity...", file=sys.stderr)
             rooms_data_for_check = []
-            for room in current_layout.rooms:
+            for room in core.current_layout.rooms:
                 room_data = {
                     "room_type": room.room_type,
                     "position": {
@@ -1796,25 +980,25 @@ async def generate_room_layout(input_text: str) -> str:
         # final_validation_data = json.loads(final_validation_result)
 
         # TODO save layout
-        output_path = os.path.join(RESULTS_DIR, current_layout.id)
+        output_path = os.path.join(RESULTS_DIR, core.current_layout.id)
         os.makedirs(output_path, exist_ok=True)
-        export_layout_to_json(current_layout, os.path.join(output_path, f"{current_layout.id}.json"))
+        export_layout_to_json(core.current_layout, os.path.join(output_path, f"{core.current_layout.id}.json"))
         
         # record the number of calls for each room
-        for room in current_layout.rooms:
+        for room in core.current_layout.rooms:
             room_num_calls[room.id] = 0
         
         # Store scene requirements in policy_analysis (supports both single and multi-room)
-        policy_analysis["scene_requirements"] = scene_requirements_dict
-        current_layout.policy_analysis = policy_analysis
+        core.policy_analysis["scene_requirements"] = scene_requirements_dict
+        core.current_layout.policy_analysis = core.policy_analysis
         
         # Prepare final summary
         summary = {
             "success": True,
-            "layout_id": current_layout.id,
-            "num_rooms": len(current_layout.rooms),
-            "layout_type": "single_room" if len(current_layout.rooms) == 1 else "multi_room",
-            "total_area": current_layout.total_area,
+            "layout_id": core.current_layout.id,
+            "num_rooms": len(core.current_layout.rooms),
+            "layout_type": "single_room" if len(core.current_layout.rooms) == 1 else "multi_room",
+            "total_area": core.current_layout.total_area,
             "rooms": [
                 {
                     "id": room.id, 
@@ -1825,7 +1009,7 @@ async def generate_room_layout(input_text: str) -> str:
                     # "windows": len(room.windows),
                     # "floor_material": room.floor_material,
                     # "wall_material": room.walls[0].material if room.walls else "drywall"
-                } for room in current_layout.rooms
+                } for room in core.current_layout.rooms
             ],
             "scene_recommendations": scene_requirements_dict,
         }
@@ -1838,174 +1022,7 @@ async def generate_room_layout(input_text: str) -> str:
             "error": f"Enhanced staged layout generation failed: {str(e)}"
         })
 
-@mcp.tool()
-async def get_current_layout() -> str:
-    """
-    Get the complete current room layout data structure.
-    
-    Returns:
-        JSON string containing the full layout data
-    """
-    global current_layout
-    
-    if current_layout is None:
-        return json.dumps({"error": "No layout has been generated yet"})
-    
-    # Convert dataclasses to dict for JSON serialization
-    layout_dict = asdict(current_layout)
-    return json.dumps(layout_dict, indent=2)
 
-# @mcp.tool()
-async def clear_layout() -> str:
-    """
-    Clear the current room layout.
-    
-    Returns:
-        Confirmation message
-    """
-    global current_layout
-    current_layout = None
-    return json.dumps({"success": True, "message": "Layout cleared"})
-
-@mcp.tool()
-async def get_room_details(room_id: str) -> str:
-    """
-    Get detailed information about a specific room.
-    
-    Args:
-        room_id: The ID of the room to get details for
-        
-    Returns:
-        JSON string containing room details
-    """
-    global current_layout
-    
-    if current_layout is None:
-        return json.dumps({"error": "No layout has been generated yet"})
-    
-    room = next((r for r in current_layout.rooms if r.id == room_id), None)
-    if room is None:
-        return json.dumps({"error": f"Room with ID {room_id} not found"})
-    
-    room_dict = {
-        "id": room.id,
-        "type": room.room_type,
-        "dimensions": asdict(room.dimensions),
-        "position": asdict(room.position),
-        "area": room.dimensions.width * room.dimensions.length,
-        "num_doors": len(room.doors),
-        "num_windows": len(room.windows),
-        "objects": get_object_description_list(room.objects),
-    }
-    return json.dumps(room_dict, indent=2)
-
-@mcp.tool()
-async def list_rooms() -> str:
-    """
-    List all rooms in the current layout.
-    
-    Returns:
-        JSON string containing room summary list
-    """
-    global current_layout
-    
-    if current_layout is None:
-        return json.dumps({"error": "No layout has been generated yet"})
-    
-    rooms_list = []
-    for room in current_layout.rooms:
-        room_summary = {
-            "id": room.id,
-            "type": room.room_type,
-            "dimensions": asdict(room.dimensions),
-            "position": asdict(room.position),
-            "area": room.dimensions.width * room.dimensions.length,
-            "num_doors": len(room.doors),
-            "num_windows": len(room.windows)
-        }
-        rooms_list.append(room_summary)
-    
-    return json.dumps({"rooms": rooms_list}, indent=2)
-
-# @mcp.tool()
-async def visualize_current_layout(output_directory: str = RESULTS_DIR):
-    """
-    Generate visualizations of the current layout.
-    
-    Args:
-        output_directory: Directory to save visualization files
-        
-    Returns:
-        JSON string with information about generated files and the 2d visualization image
-    """
-    global current_layout
-
-    output_directory = RESULTS_DIR
-    
-    if current_layout is None:
-        return json.dumps({"error": "No layout has been generated yet"})
-    
-    try:
-        # Import visualization module
-        
-
-        base_name = f"{current_layout.id}"
-        # Ensure output directory exists
-        output_path = Path(output_directory) / base_name
-        os.makedirs(str(output_path), exist_ok=True)
-        
-        # Import visualizer (this will be done dynamically to avoid import issues)
-        try:
-            from visualizer import LayoutVisualizer
-        except ImportError:
-            return json.dumps({
-                "error": "Visualization module not available. Make sure matplotlib and numpy are installed."
-            })
-        
-        # Create visualizer and generate files
-        visualizer = LayoutVisualizer(current_layout)
-        
-        generated_files = []
-        
-        # Generate 2D floor plan
-        # floor_plan_path = output_path / f"{base_name}_2d.png"
-        # visualizer.visualize_2d_floor_plan(
-        #     save_path=str(floor_plan_path), 
-        #     show=False
-        # )
-        # generated_files.append(str(floor_plan_path))
-        
-        # Generate summary report
-        report_path = output_path / f"{base_name}_summary.txt"
-        with open(report_path, 'w') as f:
-            f.write(visualizer.generate_summary_report())
-        generated_files.append(str(report_path))
-
-        # Export layout to JSON
-        export_layout_to_json(current_layout, output_path / f"{base_name}.json")
-        
-        # Export layout to mesh
-        export_layout_to_mesh(current_layout, output_path / f"{base_name}.ply")
-
-        # # Read the image file and create Image object
-        # with open(floor_plan_path, 'rb') as img_file:
-        #     image_data = img_file.read()
-
-        # Create Image object for MCP
-        # room_image = Image(data=image_data, format="png")
-
-        return json.dumps({
-            "success": True,
-            "message": "Visualization successful",
-        })
-        
-    except Exception as e:
-        return json.dumps({
-            "success": False, 
-            "error": f"Visualization failed: {str(e)}"
-        })
-
-@mcp.tool()
 async def get_layout_from_json(json_file_path: str = "") -> str:
     """
     Load a room layout from JSON data and set it as the current layout.
@@ -2018,7 +1035,6 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
     Returns:
         JSON string containing information about the loaded layout
     """
-    global current_layout
 
     print(f"🔧 Starting get_layout_from_json for room: {json_file_path}", file=sys.stderr)
     
@@ -2076,9 +1092,9 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
         # Convert JSON data back to FloorPlan object
         try:
             floor_plan = dict_to_floor_plan(layout_data)
-            current_layout = floor_plan
-            original_layout_id = current_layout.id
-            current_layout.id = generate_unique_id("layout")
+            core.current_layout = floor_plan
+            original_layout_id = core.current_layout.id
+            core.current_layout.id = generate_unique_id("layout")
         except ValueError as e:
             return json.dumps({
                 "success": False,
@@ -2091,7 +1107,7 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
             })
         
         json_file_dir = os.path.dirname(json_file_path)
-        new_json_file_dir = json_file_dir.replace(original_layout_id, current_layout.id)
+        new_json_file_dir = json_file_dir.replace(original_layout_id, core.current_layout.id)
         os.makedirs(new_json_file_dir, exist_ok=True)
 
         for object_src in ["objaverse", "materials", "generation"]:
@@ -2101,10 +1117,10 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
                 shutil.copytree(object_src_dir, os.path.join(new_json_file_dir, object_src))
 
         # save the current_layout to the new_json_file_dir
-        export_layout_to_json(current_layout, os.path.join(new_json_file_dir, f"{current_layout.id}.json"))
+        export_layout_to_json(core.current_layout, os.path.join(new_json_file_dir, f"{core.current_layout.id}.json"))
 
         # record the number of calls for each room
-        for room in current_layout.rooms:
+        for room in core.current_layout.rooms:
             room_num_calls[room.id] = 0
 
         await visualize_current_layout()
@@ -2114,10 +1130,10 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
             "success": True,
             "source": "json_file",
             "source_path": json_file_path if json_file_path else None,
-            "layout_id": current_layout.id,
-            "num_rooms": len(current_layout.rooms),
-            "layout_type": "single_room" if len(current_layout.rooms) == 1 else "multi_room",
-            "total_area": current_layout.total_area,
+            "layout_id": core.current_layout.id,
+            "num_rooms": len(core.current_layout.rooms),
+            "layout_type": "single_room" if len(core.current_layout.rooms) == 1 else "multi_room",
+            "total_area": core.current_layout.total_area,
             # "building_style": current_layout.building_style,
             # "description": current_layout.description,
             # "created_from_text": current_layout.created_from_text,
@@ -2140,10 +1156,10 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
             # }
         }
         
-        if len(current_layout.rooms) == 1:
-            summary["message"] = f"✅ Successfully loaded single room layout: {current_layout.rooms[0].room_type}"
+        if len(core.current_layout.rooms) == 1:
+            summary["message"] = f"✅ Successfully loaded single room layout: {core.current_layout.rooms[0].room_type}"
         else:
-            summary["message"] = f"✅ Successfully loaded multi-room layout with {len(current_layout.rooms)} rooms"
+            summary["message"] = f"✅ Successfully loaded multi-room layout with {len(core.current_layout.rooms)} rooms"
         
         summary["next_steps"] = [
             "Use 'validate_current_layout()' to check for any issues",
@@ -2158,6 +1174,7 @@ async def get_layout_from_json(json_file_path: str = "") -> str:
             "success": False,
             "error": f"Unexpected error loading layout from JSON: {str(e)}"
         })
+
 
 async def analyze_placement_operation(room: Room, placement_conditions: str) -> Dict[str, Any]:
     """
@@ -2277,150 +1294,6 @@ Analyze the conditions now:"""
         return {"operation_type": "replace", "analysis": f"Error during analysis: {e}", "objects_to_remove": []}
 
 
-async def handle_object_removal(room: Room, current_layout: FloorPlan, operation_analysis: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Handle object removal from the room based on operation analysis
-    """
-
-
-
-    if not room.objects:
-        return {
-            "success": True,
-            "removed_objects": [],
-            "remaining_objects": [],
-            "message": "No objects to remove - room is already empty"
-        }
-    
-    objects_to_remove_ids = operation_analysis.get("objects_to_remove", [])
-    
-    # If specific object IDs were not identified, use Claude to determine which objects to remove
-    if not objects_to_remove_ids and operation_analysis.get("operation_type") == "remove":
-        # Get Claude's recommendation on which objects to remove
-        removal_analysis = await analyze_objects_for_removal(room, operation_analysis.get("analysis", ""))
-        objects_to_remove_ids = removal_analysis.get("objects_to_remove", [])
-    
-    # Remove objects using indices to avoid duplicates
-    removed_indices = set()
-    remaining_indices = set()
-    
-    # First pass: identify objects to remove directly
-    for i, obj in enumerate(room.objects):
-        if obj.id in objects_to_remove_ids or obj.type in objects_to_remove_ids:
-            removed_indices.add(i)
-    
-    # Second pass: recursively find children of removed objects
-    for removed_idx in list(removed_indices):
-        obj_id_parent = room.objects[removed_idx].id
-        
-        # Find all children recursively
-        for i, obj_child in enumerate(room.objects):
-            if i in removed_indices:  # Skip already removed objects
-                continue
-                
-            # Trace up the placement hierarchy to see if this object depends on the removed parent
-            current_obj = obj_child
-            while True:
-                if current_obj.place_id == "floor" or current_obj.place_id == "wall":
-                    break
-                if current_obj.place_id == obj_id_parent:
-                    removed_indices.add(i)
-                    break
-                # Find the parent object
-                parent_obj = next((obj for obj in room.objects if obj.id == current_obj.place_id), None)
-                if parent_obj is None:
-                    break
-                current_obj = parent_obj
-    
-    # Determine remaining objects (all indices not in removed_indices)
-    for i in range(len(room.objects)):
-        if i not in removed_indices:
-            remaining_indices.add(i)
-    
-    # Build final lists using indices
-    removed_objects = [room.objects[i] for i in removed_indices]
-    remaining_objects = [room.objects[i] for i in remaining_indices]
-    
-    return {
-        "success": True,
-        "removed_objects": removed_objects,
-        "remaining_objects": remaining_objects,
-        "message": f"Removed {len(removed_objects)} objects, {len(remaining_objects)} objects remaining"
-    }
-
-
-async def analyze_objects_for_removal(room: Room, removal_context: str) -> Dict[str, Any]:
-    """
-    Use Claude to determine which specific objects should be removed
-    """
-
-
-
-    existing_objects_info = [
-        f"- {obj.type} (ID: {obj.id}) - {obj.description if hasattr(obj, 'description') and obj.description else 'No description'}"
-        for obj in room.objects
-    ]
-    
-    removal_prompt = f"""You are helping to remove objects from a {room.room_type}. 
-
-EXISTING OBJECTS:
-{chr(10).join(existing_objects_info)}
-
-REMOVAL CONTEXT:
-{removal_context}
-
-TASK:
-Based on the removal context, determine which specific objects should be removed from the room. 
-Consider object types, functionality, and any specific mentions in the context.
-
-OUTPUT FORMAT:
-Respond with a JSON object:
-
-```json
-{{
-    "objects_to_remove": ["object_id_1", "object_type_1"],
-    "analysis": "Explanation of why these objects were selected for removal"
-}}
-```
-
-You can specify either exact object IDs or object types. If removing by type, all objects of that type will be removed.
-
-Analyze now:"""
-
-    try:
-        response = call_vlm(
-            vlm_type="text",
-            max_tokens=1500,
-            temperature=0.1,
-            messages=[
-                {
-                    "role": "user",
-                    "content": removal_prompt
-                }
-            ]
-        )
-        
-        response_text = response.content[0].text.strip()
-        
-        # Parse JSON response
-        try:
-            response_text = extract_json_from_response(response_text)
-            if not response_text:
-                raise ValueError("Could not extract JSON content from Claude response")
-            
-            
-            result = json.loads(response_text)
-            return result
-            
-        except json.JSONDecodeError:
-            return {"objects_to_remove": [], "analysis": "Failed to parse removal analysis"}
-    
-    except Exception as e:
-        print(f"Error in analyze_objects_for_removal: {e}")
-        return {"objects_to_remove": [], "analysis": f"Error: {e}"}
-
-
-# @mcp.tool()
 async def place_objects_in_room(room_id: str = "", placement_conditions: str = ""):
     """
     OPERATION MODES:
@@ -2478,13 +1351,11 @@ async def place_objects_in_room(room_id: str = "", placement_conditions: str = "
         - Summary of changes made to the room
         - Details about object selection and placement reasoning
     """
-    global current_layout
-    global policy_analysis
     
     print(f"🔧 Starting place_objects_in_room for room: {room_id}", file=sys.stderr)
     print(f"📝 Placement conditions: {placement_conditions}", file=sys.stderr)
     
-    if current_layout is None:
+    if core.current_layout is None:
         print("❌ No layout found - layout generation required", file=sys.stderr)
         return json.dumps({
             "success": False,
@@ -2500,9 +1371,9 @@ async def place_objects_in_room(room_id: str = "", placement_conditions: str = "
     
     # Find the room in the current layout
     print(f"🔍 Finding room in the current layout: {room_id}", file=sys.stderr)
-    room = next((r for r in current_layout.rooms if r.id == room_id), None)
+    room = next((r for r in core.current_layout.rooms if r.id == room_id), None)
     if room is None:
-        available_rooms = [{"id": r.id, "type": r.room_type} for r in current_layout.rooms]
+        available_rooms = [{"id": r.id, "type": r.room_type} for r in core.current_layout.rooms]
         print(f"❌ Room {room_id} not found. Available rooms: {[r['id'] for r in available_rooms]}", file=sys.stderr)
         return json.dumps({
             "success": False,
@@ -2832,10 +1703,10 @@ Focus on physical details for 3D generation."""
         if operation_analysis["operation_type"] == "remove":
             print("🗑️ Executing REMOVE operation...", file=sys.stderr)
             # Remove objects from the room
-            removal_result = await handle_object_removal(room, current_layout, operation_analysis)
+            removal_result = await handle_object_removal(room, core.current_layout, operation_analysis)
             print(f"✅ Remove operation complete - {len(removal_result['removed_objects'])} objects removed", file=sys.stderr)
             # Update the room object in current_layout
-            for layout_room in current_layout.rooms:
+            for layout_room in core.current_layout.rooms:
                 if layout_room.id == room.id:
                     layout_room.objects = removal_result["remaining_objects"]
                     break
@@ -2860,7 +1731,7 @@ Focus on physical details for 3D generation."""
             #     claude_recommendations = {k: v for k, v in claude_recommendations.items() if k in list(claude_recommendations.keys())[:15]}
             
             # print(f"claude_recommendations: {claude_recommendations}", file=sys.stderr)
-            selected_objects, updated_recommendation_list = select_objects(claude_recommendations, room, room.objects, current_layout)
+            selected_objects, updated_recommendation_list = select_objects(claude_recommendations, room, room.objects, core.current_layout)
             print(f"✅ Object selection complete - {len(selected_objects)} new objects selected", file=sys.stderr)
 
             # Combine with existing objects for add operations
@@ -2879,7 +1750,7 @@ Focus on physical details for 3D generation."""
         # Place all objects (existing + new) using the DFS solver
         if all_objects_to_place:
             print(f"🎯 Placing {len(all_objects_to_place)} objects using DFS solver...", file=sys.stderr)
-            placed_objects, current_layout, claude_placement_interactions = place_objects(all_objects_to_place, room, current_layout)
+            placed_objects, core.current_layout, claude_placement_interactions = place_objects(all_objects_to_place, room, core.current_layout)
             print(f"✅ Object placement complete - {len(placed_objects)} objects successfully placed", file=sys.stderr)
         else:
             print("⚠️ No objects to place", file=sys.stderr)
@@ -2888,7 +1759,7 @@ Focus on physical details for 3D generation."""
 
         # Update final object counts after all operations
         final_room_objects = []
-        for layout_room in current_layout.rooms:
+        for layout_room in core.current_layout.rooms:
             if layout_room.id == room.id:
                 final_room_objects = layout_room.objects
                 break
@@ -2896,9 +1767,9 @@ Focus on physical details for 3D generation."""
         print(f"💾 Saving updated layout with {len(final_room_objects)} objects in room", file=sys.stderr)
         
         # Ensure output directory exists
-        output_path = Path(RESULTS_DIR) / f"{current_layout.id}"
+        output_path = Path(RESULTS_DIR) / f"{core.current_layout.id}"
         os.makedirs(str(output_path), exist_ok=True)
-        export_layout_to_json(current_layout, output_path / f"{current_layout.id}.json")
+        export_layout_to_json(core.current_layout, output_path / f"{core.current_layout.id}.json")
 
         # Prepare final response
         final_floor_objects = [obj for obj in final_room_objects if obj.place_id == 'floor']
@@ -2978,7 +1849,7 @@ Focus on physical details for 3D generation."""
             import tempfile
             
             # Get the updated room from current_layout
-            updated_room = next((r for r in current_layout.rooms if r.id == room_id), None)
+            updated_room = next((r for r in core.current_layout.rooms if r.id == room_id), None)
             if updated_room:
                 visualizer = RoomVisualizer(updated_room)
                 
@@ -3027,200 +1898,6 @@ Focus on physical details for 3D generation."""
         })
 
 
-@mcp.tool()
-async def get_layout_save_dir() -> str:
-    """
-    Get the directory where the layout is saved.
-
-    Returns:
-        A dictionary containing the layout save directory.
-    """
-    global current_layout
-
-    if current_layout is None:
-        return json.dumps({
-            "success": False,
-            "error": "No layout has been generated yet. Use 'generate_room_layout()' first."
-        })
-
-    return json.dumps({
-        "success": True,
-        "layout_save_dir": os.path.abspath(str(Path(RESULTS_DIR) / f"{current_layout.id}"))
-    })
-
-@mcp.tool()
-async def get_room_information(room_id: str):
-    """
-    Attain the information about the room, including the room type, walls, doors, windows, objects.
-
-    The function will also return the visualization of the room, including the walls, doors, windows, objects.
-
-    It is strongly recommended to use this tool to get the information about the room before and after any other tools are used.
-
-    Args:
-        room_id: The id of the room to get information about.
-
-    Returns:
-        the room information as a dict.
-    """
-    global current_layout
-    
-    if current_layout is None:
-        return json.dumps({
-            "success": False,
-            "error": "No layout has been generated yet. Use 'generate_room_layout()' first."
-        }), None
-    
-    # Find the room
-    room = next((r for r in current_layout.rooms if r.id == room_id), None)
-    if room is None:
-        available_rooms = [{"id": r.id, "type": r.room_type} for r in current_layout.rooms]
-        return json.dumps({
-            "success": False,
-            "error": f"Room with ID '{room_id}' not found",
-            "available_rooms": available_rooms
-        }), None
-    
-    try:
-        # Transform coordinates to room-relative and scale to centimeters
-        room_info = {
-            "success": True,
-            "room_id": room.id,
-            "room_type": room.room_type,
-            "dimensions_cm": {
-                "width": room.dimensions.width * 100,
-                "length": room.dimensions.length * 100,
-                "height": room.dimensions.height * 100
-            },
-            "area_sq_m": room.dimensions.width * room.dimensions.length,
-            "floor_material": room.floor_material,
-            "ceiling_height_cm": room.ceiling_height * 100,
-            "walls": [],
-            "doors": [],
-            "windows": [],
-            "objects": []
-        }
-        
-        # Process walls - transform to room-relative coordinates and scale to cm
-        for wall in room.walls:
-            wall_info = {
-                "id": wall.id,
-                "start_point_cm": {
-                    "x": (wall.start_point.x - room.position.x) * 100,
-                    "y": (wall.start_point.y - room.position.y) * 100,
-                    "z": (wall.start_point.z - room.position.z) * 100
-                },
-                "end_point_cm": {
-                    "x": (wall.end_point.x - room.position.x) * 100,
-                    "y": (wall.end_point.y - room.position.y) * 100,
-                    "z": (wall.end_point.z - room.position.z) * 100
-                },
-                "thickness_cm": wall.thickness * 100,
-                "height_cm": wall.height * 100,
-                "material": wall.material
-            }
-            room_info["walls"].append(wall_info)
-        
-        # Process doors - scale dimensions to cm
-        for door in room.doors:
-            door_info = {
-                "id": door.id,
-                "wall_id": door.wall_id,
-                "width_cm": door.width * 100,
-                "height_cm": door.height * 100,
-                "position_on_wall": door.position_on_wall,
-                "door_type": door.door_type,
-                "opens_inward": door.opens_inward
-            }
-            room_info["doors"].append(door_info)
-        
-        # Process windows - scale dimensions to cm
-        for window in room.windows:
-            window_info = {
-                "id": window.id,
-                "wall_id": window.wall_id,
-                "width_cm": window.width * 100,
-                "height_cm": window.height * 100,
-                "position_on_wall": window.position_on_wall,
-                "sill_height_cm": window.sill_height * 100,
-                "window_type": window.window_type
-            }
-            room_info["windows"].append(window_info)
-        
-        # Process objects - transform to room-relative coordinates and scale to cm
-        for obj in room.objects:
-            # Transform coordinates to room-relative (align with RoomVisualizer coordinate system)
-            obj_x_cm = (obj.position.x - room.position.x) * 100
-            obj_y_cm = (obj.position.y - room.position.y) * 100
-            obj_z_cm = (obj.position.z - room.position.z) * 100
-            
-            obj_info = {
-                "id": obj.id,
-                "type": obj.type,
-                "description": obj.description,
-                "position_cm": {
-                    "x": obj_x_cm,
-                    "y": obj_y_cm,
-                    "z": obj_z_cm
-                },
-                "dimensions_cm": {
-                    "width": obj.dimensions.width * 100,
-                    "length": obj.dimensions.length * 100,
-                    "height": obj.dimensions.height * 100
-                },
-                "rotation": {
-                    "x": obj.rotation.x,
-                    "y": obj.rotation.y,
-                    "z": obj.rotation.z
-                },
-                "source": obj.source,
-                "source_id": obj.source_id,
-                "place_guidance": obj.place_guidance,
-                "place_id": obj.place_id
-            }
-            room_info["objects"].append(obj_info)
-        
-        # Add summary statistics
-        room_info["summary"] = {
-            "total_walls": len(room.walls),
-            "total_doors": len(room.doors), 
-            "total_windows": len(room.windows),
-            "total_objects": len(room.objects)
-        }
-        
-        # Create visualization using RoomVisualizer
-        from visualizer import RoomVisualizer
-        
-        visualizer = RoomVisualizer(room)
-        
-        # Create a temporary file for the visualization
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp_file:
-            temp_path = tmp_file.name
-        
-        # Generate visualization (no display, just save)
-        visualizer.visualize_2d(save_path=temp_path, show=False)
-        
-        # Read the image file and create Image object
-        with open(temp_path, 'rb') as img_file:
-            image_data = img_file.read()
-        
-        # Clean up temporary file
-        os.unlink(temp_path)
-        
-        # Create Image object for MCP
-        # room_image = Image(data=image_data, format="png")
-        
-        return json.dumps(room_info, indent=2)
-        
-    except Exception as e:
-        return json.dumps({
-            "success": False,
-            "error": f"Failed to get room information: {str(e)}",
-            "room_id": room_id
-        }), None
-    
-# @mcp.tool()
 async def move_one_object_with_condition_in_room(room_id: str = "", condition: str = ""):
     """
     Intelligently move exactly ONE object in a room based on a targeted condition or instruction.
@@ -3272,13 +1949,11 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
     Returns:
         JSON string containing the movement result, object details, and movement reasoning
     """
-    global current_layout
-    global policy_analysis
     
     print(f"🔧 Starting move_one_object_with_condition_in_room for room: {room_id}", file=sys.stderr)
     print(f"📝 Movement condition: {condition}", file=sys.stderr)
     
-    if current_layout is None:
+    if core.current_layout is None:
         print("❌ No layout found - layout generation required", file=sys.stderr)
         return json.dumps({
             "success": False,
@@ -3301,9 +1976,9 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
     
     # Find the room in the current layout
     print(f"🔍 Finding room in the current layout: {room_id}", file=sys.stderr)
-    room = next((r for r in current_layout.rooms if r.id == room_id), None)
+    room = next((r for r in core.current_layout.rooms if r.id == room_id), None)
     if room is None:
-        available_rooms = [{"id": r.id, "type": r.room_type} for r in current_layout.rooms]
+        available_rooms = [{"id": r.id, "type": r.room_type} for r in core.current_layout.rooms]
         print(f"❌ Room {room_id} not found. Available rooms: {[r['id'] for r in available_rooms]}", file=sys.stderr)
         return json.dumps({
             "success": False,
@@ -3332,7 +2007,7 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
         
         # Step 1: Analyze the condition to identify which object to move and movement intent
         print("🔍 Step 1: Analyzing condition to identify object to move...", file=sys.stderr)
-        analysis_result = await analyze_object_to_move_from_condition(room, current_layout, condition)
+        analysis_result = await analyze_object_to_move_from_condition(room, core.current_layout, condition)
         # print(f"analysis_result: {analysis_result}", file=sys.stderr)
         
         if not analysis_result.get("success"):
@@ -3366,7 +2041,7 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
         print("🎯 Step 3: Getting movement location from Claude...", file=sys.stderr)
         movement_intent = analysis_result["movement_intent"]
         movement_target_location = analysis_result["movement_target_location"]
-        movement_result = await get_movement_location_from_claude(room, current_layout, object_to_move, movement_intent, movement_target_location)
+        movement_result = await get_movement_location_from_claude(room, core.current_layout, object_to_move, movement_intent, movement_target_location)
         
         if not movement_result.get("success"):
             print(f"❌ Movement location determination failed: {movement_result.get('error', 'Unknown error')}", file=sys.stderr)
@@ -3394,7 +2069,7 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
         print("🎯 Step 4: Moving object using MovementFloorSolver...", file=sys.stderr)
         # print(f"🔍 Movement result: {movement_result}", file=sys.stderr)
         updated_room_objects, updated_layout, movement_info = await move_object(
-            room, current_layout, object_to_move, movement_result, movement_target_location
+            room, core.current_layout, object_to_move, movement_result, movement_target_location
         )
         # print("movement_info: ", movement_info, file=sys.stderr)
         
@@ -3408,13 +2083,13 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
         print(f"✅ Object movement successful - {object_to_move.type} moved in room", file=sys.stderr)
         
         # Update global layout
-        current_layout = updated_layout
+        core.current_layout = updated_layout
         
         # Export updated layout to JSON
         print("💾 Saving updated layout to JSON...", file=sys.stderr)
-        output_path = Path(RESULTS_DIR) / f"{current_layout.id}"
+        output_path = Path(RESULTS_DIR) / f"{core.current_layout.id}"
         os.makedirs(str(output_path), exist_ok=True)
-        export_layout_to_json(current_layout, output_path / f"{current_layout.id}.json")
+        export_layout_to_json(core.current_layout, output_path / f"{core.current_layout.id}.json")
         
         # Prepare success response
         room_num_calls[room_id] += 1
@@ -3482,7 +2157,7 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
             import tempfile
             
             # Get the updated room from current_layout
-            updated_room = next((r for r in current_layout.rooms if r.id == room_id), None)
+            updated_room = next((r for r in core.current_layout.rooms if r.id == room_id), None)
             if updated_room:
                 visualizer = RoomVisualizer(updated_room)
                 
@@ -3531,7 +2206,7 @@ async def move_one_object_with_condition_in_room(room_id: str = "", condition: s
             "condition": condition.strip()
         })
 
-@mcp.tool()
+
 async def place_objects_in_room_multiroom(room_conditions: List[Dict[str, str]]) -> str:
     """
     Place objects in multiple rooms simultaneously in parallel.
@@ -3622,11 +2297,10 @@ async def place_objects_in_room_multiroom(room_conditions: List[Dict[str, str]])
             * Physics critic analysis results
             * Semantic critic analysis results
     """
-    global current_layout
     
     print(f"🔧 Starting place_objects_in_room_multiroom for {len(room_conditions)} rooms", file=sys.stderr)
     
-    if current_layout is None:
+    if core.current_layout is None:
         return json.dumps({
             "success": False,
             "error": "No layout has been generated yet. Use 'generate_room_layout()' first."
@@ -3703,7 +2377,7 @@ async def place_objects_in_room_multiroom(room_conditions: List[Dict[str, str]])
         
         # Collect all objects per room
         all_objects_per_room = {}
-        for room in current_layout.rooms:
+        for room in core.current_layout.rooms:
             all_objects_per_room[room.id] = get_object_description_list(room.objects)
         
         return json.dumps({
@@ -3722,7 +2396,7 @@ async def place_objects_in_room_multiroom(room_conditions: List[Dict[str, str]])
             "error": f"Unexpected error in place_objects_in_room_multiroom: {str(e)}"
         })
 
-@mcp.tool()
+
 async def move_one_object_with_condition_in_room_multiroom(room_conditions: List[Dict[str, str]]) -> str:
     """
     Move objects in multiple rooms simultaneously in parallel.
@@ -3812,11 +2486,10 @@ async def move_one_object_with_condition_in_room_multiroom(room_conditions: List
             * Physics critic analysis results
             * Semantic critic analysis results
     """
-    global current_layout
     
     print(f"🔧 Starting move_one_object_with_condition_in_room_multiroom for {len(room_conditions)} rooms", file=sys.stderr)
     
-    if current_layout is None:
+    if core.current_layout is None:
         return json.dumps({
             "success": False,
             "error": "No layout has been generated yet. Use 'generate_room_layout()' first."
@@ -3893,7 +2566,7 @@ async def move_one_object_with_condition_in_room_multiroom(room_conditions: List
         
         # Collect all objects per room
         all_objects_per_room = {}
-        for room in current_layout.rooms:
+        for room in core.current_layout.rooms:
             all_objects_per_room[room.id] = get_object_description_list(room.objects)
         
         return json.dumps({
@@ -3912,7 +2585,7 @@ async def move_one_object_with_condition_in_room_multiroom(room_conditions: List
             "error": f"Unexpected error in move_one_object_with_condition_in_room_multiroom: {str(e)}"
         })
 
- 
+
 async def room_semantic_critic(
     room_id: str = "", 
     current_action_condition: str = "", 
@@ -3956,9 +2629,8 @@ async def room_semantic_critic(
         JSON string containing the analysis result with recommendations sorted by score
 
     """
-    global current_layout
     
-    if current_layout is None:
+    if core.current_layout is None:
         return json.dumps({
             "success": False,
             "error": "No layout has been generated yet. Use 'generate_room_layout()' first."
@@ -3971,9 +2643,9 @@ async def room_semantic_critic(
         })
     
     # Find the room in the current layout
-    room = next((r for r in current_layout.rooms if r.id == room_id), None)
+    room = next((r for r in core.current_layout.rooms if r.id == room_id), None)
     if room is None:
-        available_rooms = [{"id": r.id, "type": r.room_type} for r in current_layout.rooms]
+        available_rooms = [{"id": r.id, "type": r.room_type} for r in core.current_layout.rooms]
         return json.dumps({
             "success": False,
             "error": f"Room with ID '{room_id}' not found",
@@ -3983,8 +2655,8 @@ async def room_semantic_critic(
     # Extract scene requirements if available
     scene_requirements = ""
     try:
-        if hasattr(current_layout, 'policy_analysis') and current_layout.policy_analysis:
-            scene_requirements = current_layout.policy_analysis.get("scene_requirements", "")
+        if hasattr(core.current_layout, 'policy_analysis') and core.current_layout.policy_analysis:
+            scene_requirements = core.current_layout.policy_analysis.get("scene_requirements", "")
     except Exception as e:
         print(f"⚠️ Could not extract scene requirements: {e}", file=sys.stderr)
         scene_requirements = ""
@@ -4001,7 +2673,7 @@ async def room_semantic_critic(
         
         # Step 1: Render the room from four top views
         try:
-            all_rgb = render_room_four_edges_view(current_layout, room_id, resolution=1920)
+            all_rgb = render_room_four_edges_view(core.current_layout, room_id, resolution=1920)
         except Exception as e:
             return json.dumps({
                 "success": False,
@@ -4015,7 +2687,7 @@ async def room_semantic_critic(
 
         # Step 1.5: Generate annotated top-down orthogonal view
         try:
-            top_down_rgb = render_room_top_orthogonal_view(current_layout, room_id, resolution=1024)
+            top_down_rgb = render_room_top_orthogonal_view(core.current_layout, room_id, resolution=1024)
             top_down_rgb = np.clip(top_down_rgb * 255, 0, 255).astype(np.uint8)
             
             # Annotate with object bounding boxes and arrows (copy annotation logic from eval_appearance.py)
@@ -4088,7 +2760,7 @@ async def room_semantic_critic(
         else:
             background_objects_floor_and_wall_description = ""
 
-        user_demand_section = f"User Preferences: {current_layout.created_from_text};\n"
+        user_demand_section = f"User Preferences: {core.current_layout.created_from_text};\n"
         scene_requirements_section = ""
         if scene_requirements:
             scene_requirements_section = f"""
@@ -4499,51 +3171,33 @@ At most 1-2 object adjustment analysis recommendations.
             "room_id": room_id
         })
 
-async def room_physics_critic(room_id: str):
-    """
-    Criticize the physics of the room.
-    """
-    global current_layout
-    output_path = str(Path(RESULTS_DIR) / f"{current_layout.id}")
 
-    target_room = next((r for r in current_layout.rooms if r.id == room_id), None)
-    if target_room is None:
-        return {
-            "success": False,
-            "error": f"Room with ID '{room_id}' not found"
-        }
+# Shared code calls these by name: make it use this server's versions.
+core.select_materials_for_rooms = select_materials_for_rooms
+core.get_material_descriptions_from_claude = get_material_descriptions_from_claude
+core.get_default_material_description = get_default_material_description
+core.enrich_input_text_with_architectural_details = enrich_input_text_with_architectural_details
+core.generate_scene_requirements = generate_scene_requirements
+core._generate_single_room_requirements = _generate_single_room_requirements
+core.generate_room_layout = generate_room_layout
+core.get_layout_from_json = get_layout_from_json
+core.analyze_placement_operation = analyze_placement_operation
+core.place_objects_in_room = place_objects_in_room
+core.move_one_object_with_condition_in_room = move_one_object_with_condition_in_room
+core.place_objects_in_room_multiroom = place_objects_in_room_multiroom
+core.move_one_object_with_condition_in_room_multiroom = move_one_object_with_condition_in_room_multiroom
+core.room_semantic_critic = room_semantic_critic
 
-    room_objects = target_room.objects
-    num_objects = len(room_objects)
-    # remove over-ceiling objects
-    ceiling_height = target_room.ceiling_height
-    room_objects = [obj for obj in room_objects if obj.position.z + obj.dimensions.height <= ceiling_height]
+# MCP tools of this server: the shared ones, with these changes.
+core.set_tool(generate_room_layout)
+core.set_tool(get_layout_from_json)
+core.set_tool(place_objects_in_room_multiroom)
+core.set_tool(move_one_object_with_condition_in_room_multiroom)
+core.remove_tool("move_one_object_with_condition_in_room")
+core.remove_tool("place_objects_in_room")
+core.order_tools(['generate_room_layout', 'get_current_layout', 'get_room_details', 'list_rooms', 'get_layout_from_json', 'get_layout_save_dir', 'get_room_information', 'place_objects_in_room_multiroom', 'move_one_object_with_condition_in_room_multiroom'])
 
-    print(f"removing over-ceiling objects: {num_objects} -> {len(room_objects)}", file=sys.stderr)
-
-    for room in current_layout.rooms:
-        if room.id == room_id:
-            room.objects = room_objects
-    
-    # export the layout to json
-    export_layout_to_json(current_layout, os.path.join(output_path, f"{current_layout.id}.json"))
-    
-    # Run the configured physics critic(s) (SAGE_PHYSICS_CRITIC); stable objects are
-    # moved to the poses they settled into, then the layout is saved again.
-    target_room = next(r for r in current_layout.rooms if r.id == room_id)
-    result = critique_room(target_room, output_path)
-    if result.get("settled_transforms"):
-        export_layout_to_json(current_layout, os.path.join(output_path, f"{current_layout.id}.json"))
-    result.pop("settled_transforms", None)  # internal; not useful to the agent
-    # get the result dict to json string
-    result = json.dumps(result)
-    return result
-
-
-def get_current_layout():
-    global current_layout
-    return current_layout
 
 if __name__ == "__main__":
     # Clients should prefer server/mcp_stdio.py, which keeps stdout clean for the protocol.
-    mcp.run(transport='stdio')
+    mcp.run(transport="stdio")

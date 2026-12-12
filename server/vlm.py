@@ -42,7 +42,7 @@ def call_vlm(vlm_type, model=None, max_tokens=8000, temperature=None, messages=N
     """
     response = complete(vlm_type, messages, max_tokens=max_tokens, temperature=temperature)
     try:
-        from layout import get_mcp_init_id
+        from layout_core import get_mcp_init_id
 
         log_file = f"{LOG_DIR}/{get_mcp_init_id()}.json"
     except Exception:

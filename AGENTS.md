@@ -38,7 +38,8 @@ in a physics simulator (Isaac Sim, or MuJoCo).
 | `client/generate.py`, `client/sage_agent.py`, `client/coding_agent.py`, `client/prompts/` | generation CLI, API agent loop, Claude Code / Codex runner, task prompts |
 | `server/mcp_stdio.py` | starts a SAGE MCP server over stdio (used by every client) |
 | `.mcp.json`, `.codex/config.toml` | the `sage` MCP server for Claude Code / Codex |
-| `server/layout*.py` | MCP servers: `layout.py` (robot tasks), `layout_wo_robot.py` (rooms), `_multiroom`, `_scene_aug` |
+| `server/layout_core.py` | shared code and state of the layout MCP servers (tools, placement, critics) |
+| `server/layout*.py` | MCP servers, each holding only what differs: `layout_wo_robot.py` (rooms), `layout.py` (robot tasks), `_multiroom`, `_scene_aug` |
 | `server/physics_critics/` | pluggable physics critics (`SAGE_PHYSICS_CRITIC`) |
 | `server/isaacsim/` | Isaac Sim MCP extension and physics profiles |
 | `server/eval/` | evaluation scripts (physics, appearance, ...) |
@@ -50,5 +51,8 @@ in a physics simulator (Isaac Sim, or MuJoCo).
   not import `anthropic` or `openai` elsewhere, and do not hard-code model names.
 - Claude models reject `temperature`, `top_p` and `top_k`, so `sage_llm` drops
   them. Do not add them back for Claude.
+- To change a layout tool for every server, edit `layout_core.py`; for one server, redefine
+  it in that server file and register it as the file's footer shows (`core.<name> = ...`,
+  `core.set_tool(...)`). One server runs per process.
 - Physics simulation is heavy (a GPU for Isaac, minutes per scene for uncached
   MuJoCo/CoACD). Ask before you start batch runs.

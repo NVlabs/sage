@@ -18,7 +18,6 @@ import sys
 import os
 import numpy as np
 from PIL import Image
-import pdb
 
 # Add the server directory to the Python path to import from layout.py
 server_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -146,7 +145,6 @@ def pose_augment_type_candidate(layout_id, room_id, type_candidate_id, object_id
     else:
         print("Warning: No augmented layouts generated, skipping USD generation")
 
-    # pdb.set_trace()
 
 
 def pose_augment_type_candidate_with_sim_correction(layout_id, room_id, type_candidate_id, object_id, aug_num, type_aug_name, pose_aug_name, group_size=10):
@@ -247,7 +245,6 @@ def pose_augment_type_candidate_with_sim_correction(layout_id, room_id, type_can
     
     print(f"Successfully completed sim correction for type candidate {type_candidate_id}")
     
-    # pdb.set_trace()
 
 
 

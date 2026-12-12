@@ -97,7 +97,6 @@ import os
 from tqdm import tqdm
 from datetime import datetime
 import hashlib
-import pdb
 def slurm_job_id_to_port(job_id, port_start=8080, port_end=40000):
     """
     Hash-based mapping function to convert SLURM job ID to a port number.

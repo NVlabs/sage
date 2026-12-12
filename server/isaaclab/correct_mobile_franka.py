@@ -220,6 +220,8 @@ async def correct_mobile_franka_standalone(layout: FloorPlan, room_id: str = "",
         temp_json_path = os.path.join(layout_save_dir, f"{current_layout.id}.json")
     
     print(f"Using temporary JSON path: {temp_json_path}", file=sys.stderr)
+    # layout name of the temp JSON (so spawn sampling and resampling read the temp file)
+    temp_layout_name = os.path.splitext(os.path.basename(temp_json_path))[0]
     
     # Save initial layout to temp JSON path before starting iterations
     # This ensures occupancy grid can load from it correctly from the start
@@ -328,8 +330,6 @@ async def correct_mobile_franka_standalone(layout: FloorPlan, room_id: str = "",
                 from objects.object_augmentation import object_augmentation_pose_object_tree_sim_correction
                 
                 sampling_success = True
-                # Extract temp layout name for passing to resampling (so occupancy grid uses temp file)
-                temp_layout_name = os.path.splitext(os.path.basename(temp_json_path))[0]
                 
                 for table_id, reachable_obj_ids in tables_to_resample.items():
                     print(f"  Step 2: Resampling objects on table {table_id}, reachable objects: {reachable_obj_ids}", file=sys.stderr)

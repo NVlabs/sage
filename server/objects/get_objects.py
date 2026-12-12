@@ -125,42 +125,8 @@ def get_object_candidates(object_info: dict, source: str = "generation"):
     # object_variance_type = object_info["variance_type"]
     
     
-    # global object_retriever_objaverse
-
-    if source == "objaverse": # disable in the code release.
-        object_retriever = object_retriever_objaverse
-        database = object_retriever.database
-        similarity_threshold_floor = 31
-        caption = f"A 3D model of {object_type}, {object_description}"
-        candidates_retrieved = object_retriever.retrieve(
-            [caption],
-            similarity_threshold_floor,
-            max_num_candidates=3
-        )
-
-        # candidates = [
-        #     {
-        #         "source": "objaverse",
-        #         "source_id": asset_id,
-        #         "mesh": object_retriever.load_object(asset_id)["mesh"],
-        #     } for asset_id, _ in candidates_retrieved
-        # ]
-
-        candidates = []
-        for asset_id, _ in candidates_retrieved:
-            infer_attributes = False
-            candidate = object_retriever.load_object(asset_id, infer_attributes=infer_attributes, caption=caption)
-            # print(f"candidate: {candidate}", file=sys.stderr)
-            if not infer_attributes or candidate["object_attributes"]["semantic_alignment"]:
-                candidates.append({
-                    "source": "objaverse",
-                    "source_id": asset_id,
-                    "mesh": candidate["mesh"],
-                    "texture": candidate["texture"],
-                    "tex_coords": candidate["tex_coords"]
-                })
-
-        return candidates
+    if source == "objaverse":
+        raise NotImplementedError("Objaverse retrieval is not part of the code release; use source='generation'.")
 
     elif source == "generation":
         # Generate unique ID for this object

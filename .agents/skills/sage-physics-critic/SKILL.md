@@ -35,7 +35,7 @@ Set it in the environment of the SAGE MCP server, or call
 All generation paths go through `critique_room(room, scene_dir)`:
 - the object placement planner (4 call sites);
 - the movement planner (3 call sites);
-- the agent tool `room_physics_critic` in every `layout*.py`.
+- the agent tool `room_physics_critic` in `server/layout_core.py` (shared by all layout servers).
 
 `critique_room` writes the room JSON, runs the configured critics, combines
 their verdicts, and writes the settled poses of stable objects back to the room.
