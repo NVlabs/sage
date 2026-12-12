@@ -44,6 +44,7 @@ in a physics simulator (Isaac Sim, or MuJoCo).
 | `server/isaacsim/` | Isaac Sim MCP extension and physics profiles |
 | `server/eval/` | evaluation scripts (physics, appearance, ...) |
 | `server/augment/`, `server/isaaclab/` | pose and scene augmentation; robot data generation |
+| `IsaacLab/.../manager_based/manipulation/` | SAGE's robot task envs: `lift_single_obj_scene` (pick and place, `Isaac-Lift-Single-Obj-Scene-Franka-IK-Abs-v0`, used by `server/isaaclab/datagen_franka_pick_place.py`) and `mobile_manipulation_obj_scene_v3` (mobile manipulation, `Isaac-Mobile-Manipulation-Obj-Scene-Franka-IK-Abs-v3`, used by `datagen_mobile_franka.py` / `replay_mobile_franka.py`); the rest are stock IsaacLab |
 
 ## Rules
 
