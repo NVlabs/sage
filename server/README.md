@@ -28,7 +28,7 @@ Huggingface token `HF_TOKEN` is needed for ckpt downloading.
 
 
 ### 1.2 LLM / VLM models and API keys
-By default the server calls Claude Haiku 5.5 through the Anthropic API, so no model server is
+By default the server calls Claude Sonnet 5.5 through the Anthropic API, so no model server is
 needed: put `ANTHROPIC_API_KEY` in the repo-root `.env` (copy `../.env.example`).
 Which model each role uses (`text`, `vision`, and the client's `agent`) is set in
 `../configs/models.json`; any OpenAI-compatible endpoint works too (OpenAI, Gemini,

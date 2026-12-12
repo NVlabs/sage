@@ -8,7 +8,7 @@ in a physics simulator (Isaac Sim, or MuJoCo).
 ## Setup a user must do
 
 1. **API keys.** Run `cp .env.example .env`, then fill in `ANTHROPIC_API_KEY`. The
-   default models are in `configs/models.json`: Claude Haiku 5.5 for generation,
+   default models are in `configs/models.json`: Claude Sonnet 5.5 for generation,
    and `gpt-4.1` for the appearance judge, which needs `OPENAI_API_KEY`. Check
    the keys with `python tests/smoke_llm.py`. Never print, log or commit a key;
    to check one, test only whether the variable is set.
@@ -19,7 +19,7 @@ in a physics simulator (Isaac Sim, or MuJoCo).
    `--agent claude` or `--agent codex` to let Claude Code / Codex be the agent, or
    drive the `sage` MCP server from this session (skill `sage-generate`).
    No API key? The server's model calls can also use the CLI sign-in
-   (`SAGE_MODEL_TEXT=claude_code:haiku`, `SAGE_MODEL_VISION=claude_code:haiku`).
+   (`SAGE_MODEL_TEXT=claude_code:sonnet`, `SAGE_MODEL_VISION=claude_code:sonnet`).
 
 ## Skills (read before changing these areas)
 

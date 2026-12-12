@@ -22,7 +22,7 @@ ln -s $(realpath ../server/isaacsim/isaac.sim.mcp_extension) ~/isaacsim/exts/isa
 
 ### 1.4 API keys and models
 The generation agent and the server's LLM/VLM calls use the models in `../configs/models.json`
-(default: Claude Haiku 5.5 for generation). Put the API keys in a `.env` file at the repo root:
+(default: Claude Sonnet 5.5 for generation). Put the API keys in a `.env` file at the repo root:
 ```bash
 cp ../.env.example ../.env    # then fill in ANTHROPIC_API_KEY=...
 python ../tests/smoke_llm.py  # optional: checks the keys and models with a few tiny calls

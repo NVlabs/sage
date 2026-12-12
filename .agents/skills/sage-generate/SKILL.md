@@ -27,7 +27,7 @@ batches and parallel runs.
    - an API key in `.env` (see `.agents/skills/sage-llm-providers`), or
    - **no API key:** the CLI's own sign-in, through the `claude_code` or `codex` provider:
      ```bash
-     export SAGE_MODEL_TEXT=claude_code:haiku SAGE_MODEL_VISION=claude_code:haiku
+     export SAGE_MODEL_TEXT=claude_code:sonnet SAGE_MODEL_VISION=claude_code:sonnet
      # or: SAGE_MODEL_TEXT=codex:default SAGE_MODEL_VISION=codex:default
      ```
      Each call starts a short `claude -p` / `codex exec` session (a few seconds of
@@ -77,7 +77,7 @@ sub-agents drive the session's `sage` server at the same time.
 
 ```bash
 cd client
-python generate.py room --room_desc "A medium-sized kitchen." --agent claude --agent_model haiku
+python generate.py room --room_desc "A medium-sized kitchen." --agent claude --agent_model sonnet
 python generate.py robot-task --room_type bedroom --robot_type "mobile franka" \
     --task_description "pick up the water bottle from the nightstand and place it on the desk" --agent codex
 ```
@@ -113,7 +113,7 @@ process (way B or C) and checks the result:
    exists. It reports the layout id, or the tail of the log on failure.
 
 Suggested brief for each sub-agent: *"Run `cd client && SAGE_ISAAC_PORT=<port> python
-generate.py room --room_desc '<desc>' --agent claude --agent_model haiku` in the
+generate.py room --room_desc '<desc>' --agent claude --agent_model sonnet` in the
 background, wait for it to exit, then report finished / layout_id from the run record,
 or the last 30 lines of the log on failure. Do not edit any files."*
 

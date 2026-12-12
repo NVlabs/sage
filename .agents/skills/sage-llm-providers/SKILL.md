@@ -28,7 +28,7 @@ With the default `configs/models.json` you need:
 
 | Key | Needed for |
 |---|---|
-| `ANTHROPIC_API_KEY` | scene generation (roles `agent`, `text`, `vision`, all `claude-haiku-5-5`) |
+| `ANTHROPIC_API_KEY` | scene generation (roles `agent`, `text`, `vision`, all `claude-sonnet-5-5`) |
 | `OPENAI_API_KEY` | only `server/eval/eval_appearance.py` (role `judge`, `gpt-4.1`) |
 
 Keys from your shell override `.env`. The server inherits the client's
@@ -41,15 +41,15 @@ On a machine where you have run `ant auth login`, you can leave
 Point the server roles at the CLI providers:
 
 ```bash
-SAGE_MODEL_TEXT=claude_code:haiku
-SAGE_MODEL_VISION=claude_code:haiku     # or codex:default for both
+SAGE_MODEL_TEXT=claude_code:sonnet
+SAGE_MODEL_VISION=claude_code:sonnet     # or codex:default for both
 ```
 
 Then run the generation agent itself as Claude Code or Codex
 (`.agents/skills/sage-generate`). Each call starts a short headless CLI session,
 so it is slower than the API and counts against the subscription's limits.
 
-Check the setup (makes a few tiny real calls, well under a cent with Haiku):
+Check the setup (makes a few tiny real calls, a few cents at most with Sonnet):
 
 ```bash
 python tests/smoke_llm.py            # roles text, vision, agent
@@ -86,7 +86,7 @@ To change it for good, edit `configs/models.json`:
 
 ```json
 "roles": {
-  "agent":  {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium"},
+  "agent":  {"provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium"},
   "vision": {"provider": "gemini",    "model": "gemini-2.5-flash"}
 }
 ```
@@ -172,4 +172,4 @@ What `sage_llm` does for Claude, so callers need not:
 - **400 on `eager_input_streaming` or `cache_control` behind a proxy:** set the provider's `base_url`; eager streaming is then turned off. If caching is also rejected, the proxy is not a full Claude API: use the official endpoint.
 - **The agent never calls tools on a self-hosted model:** start vLLM with a tool parser (`--enable-auto-tool-choice --tool-call-parser ...`), or set `tool_call_format: qwen_tags`.
 - **Vision role on a text-only model:** the server sends render images to `vision`. Pick a model that accepts images.
-- **Cost:** a full room is hundreds of calls. Haiku is the default because it is cheap. Try other models on one room first.
+- **Cost:** a full room is hundreds of calls. Sonnet 5.5 is the default; Haiku 5.5 (`claude-haiku-5-5`) is about 20x cheaper but weaker. Try other models on one room first.

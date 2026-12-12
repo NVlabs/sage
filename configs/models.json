@@ -7,9 +7,9 @@
     "vllm":      {"type": "openai", "api_key_env": "VLLM_API_KEY", "base_url": "http://localhost:8000/v1"}
   },
   "roles": {
-    "agent":  {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium"},
-    "text":   {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium", "min_max_tokens": 16000},
-    "vision": {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium", "min_max_tokens": 16000},
+    "agent":  {"provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium"},
+    "text":   {"provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium", "min_max_tokens": 16000},
+    "vision": {"provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium", "min_max_tokens": 16000},
     "judge":  {"provider": "openai", "model": "gpt-4.1"}
   }
 }

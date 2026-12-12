@@ -64,7 +64,7 @@ To use this repository, you will need to set up both the server (backend) and th
   - Scripts for running scene generation, robot task generation, and visualization.
 
 ### Usage Workflow
-1.  **API keys**: `cp .env.example .env` and fill in `ANTHROPIC_API_KEY` (default models: Claude Haiku 5.5). To use OpenAI, Gemini, OpenRouter or a self-hosted model, edit `configs/models.json` — see [`.agents/skills/sage-llm-providers`](.agents/skills/sage-llm-providers/SKILL.md). Check with `python tests/smoke_llm.py`.
+1.  **API keys**: `cp .env.example .env` and fill in `ANTHROPIC_API_KEY` (default models: Claude Sonnet 5.5). To use OpenAI, Gemini, OpenRouter or a self-hosted model, edit `configs/models.json` — see [`.agents/skills/sage-llm-providers`](.agents/skills/sage-llm-providers/SKILL.md). Check with `python tests/smoke_llm.py`.
 2.  **Start the Backend**: start TRELLIS (and Isaac Sim) as described in the Server and Client READMEs.
 3.  **Run Generation**: `cd client && python generate.py room --room_desc "A medium-sized kitchen."`, or the batch scripts in `client/scripts/`.
 
