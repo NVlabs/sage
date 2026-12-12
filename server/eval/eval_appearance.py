@@ -78,8 +78,8 @@ from objects.object_on_top_placement import (
 from utils import dict_to_floor_plan
 from constants import RESULTS_DIR
 import argparse
-from key import setup_oai_client
-from openai import OpenAI
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from sage_llm import complete  # noqa: E402
 
 def dict2str(d, indent=0):
     """
@@ -1254,8 +1254,6 @@ async def test_load_layout(layout_id: str, user_demand: str):
         if layout_id.startswith("room_"):
             layout_id = find_layout_id_by_room_id(layout_id)
 
-        model="gpt-4.1"
-        client = setup_oai_client()
 
         from PIL import Image as PILImage
         
@@ -1399,55 +1397,15 @@ You are working in a 3D scene environment with the following conventions:
         grades = {"realism": [], "functionality": [], "layout": [], "completion": []}
         
         for iteration in range(3):
-            try:
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": prompting_text_user
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/png;base64,{image_base64}"
-                                    }
-                                }
-                            ]
-                        }
-                    ],
-                    max_tokens=2000
-                )
-                
-                grading_str = response.choices[0].message.content
-            except Exception as e:
-                print(f"API call failed: {e}, retrying in 30 seconds...")
-                time.sleep(30)
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": prompting_text_user
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/png;base64,{image_base64}"
-                                    }
-                                }
-                            ]
-                        }
-                    ],
-                    max_tokens=6000
-                )
-                grading_str = response.choices[0].message.content
+            judge_messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompting_text_user},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_base64}},
+                ],
+            }]
+            # Model: the "judge" role in configs/models.json (or SAGE_MODEL_JUDGE).
+            grading_str = complete("judge", judge_messages, max_tokens=6000).text
             
             print("GPT Response:")
             print(grading_str)

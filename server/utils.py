@@ -15,9 +15,7 @@
 from typing import List
 from models import Point3D, Dimensions, Wall
 from typing import Dict, Any, Optional
-from key import ANTHROPIC_API_KEY
 from vlm import call_vlm
-import anthropic
 import json
 from validation import check_room_overlap
 from models import FloorPlan, Room, Door, Window, Wall, Object, Euler
@@ -1167,8 +1165,7 @@ Respond with ONLY the JSON array, no other text."""
 
     try:
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=3000,
             temperature=0.1,  # Very low temperature for consistent prioritization
             messages=[

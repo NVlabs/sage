@@ -15,9 +15,7 @@
 from models import Object, Room, FloorPlan, Point3D, Euler, Door, Window
 from typing import List, Dict, Any, Tuple
 import json
-from key import ANTHROPIC_API_KEY
 from vlm import call_vlm
-import anthropic
 from objects.get_objects import get_object_mesh
 import copy
 import re
@@ -98,8 +96,7 @@ Return JSON with format:
 
 
     response = call_vlm(
-        vlm_type="openai",
-        model="openai/gpt-oss-120b",
+        vlm_type="text",
         max_tokens=3000,
         temperature=0.2,
         messages=[
@@ -570,11 +567,6 @@ def place_floor_objects(floor_objects: List[Object], room: Room, current_layout:
     
     try:
         # Check if API key is available
-        api_key = ANTHROPIC_API_KEY
-        if not api_key:
-            interaction_info["error"] = "ANTHROPIC_API_KEY not available"
-            return [], interaction_info
-        
         # Separate existing objects (with valid positions) from new objects (need placement)
         existing_objects = []
         new_objects = []
@@ -808,8 +800,7 @@ Please design the layout now:"""
         
         # Call Claude API
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=8000+len(new_objects)*500,
             temperature=0.3,
             messages=[
@@ -2574,8 +2565,7 @@ Consider the object type and placement guidance when making your decision."""
 
         # Call VLM
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=8000,
             temperature=0.3,
             messages=[

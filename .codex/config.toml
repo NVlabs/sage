@@ -1,0 +1,14 @@
+# SAGE MCP server for Codex (read when this project is trusted; run codex from the repo root).
+# `python` must be the SAGE server environment (activate it first). To generate robot-task,
+# multi-room or scene-augmentation layouts, change the second argument to layout.py,
+# layout_wo_robot_multiroom.py or layout_wo_robot_scene_aug.py.
+# See .agents/skills/sage-generate/SKILL.md.
+[mcp_servers.sage]
+command = "python"
+args = ["server/mcp_stdio.py", "layout_wo_robot.py"]
+startup_timeout_sec = 300
+tool_timeout_sec = 3600  # placing objects + physics checks can take many minutes
+default_tools_approval_mode = "approve"  # SAGE tools only touch server/results/
+env_vars = ["SAGE_PHYSICS_CRITIC", "SAGE_ISAAC_PORT", "SAGE_MODEL_TEXT", "SAGE_MODEL_VISION",
+            "SAGE_MODELS_CONFIG", "TRELLIS_SERVER_URL", "FLUX_SERVER_URL", "SLURM_JOB_ID",
+            "CUDA_VISIBLE_DEVICES"]

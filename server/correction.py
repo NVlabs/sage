@@ -13,9 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
-import anthropic
 from typing import Dict, Any, List, Optional
-from key import ANTHROPIC_API_KEY
 from vlm import call_vlm
 from validation import (
     validate_room_layout, 
@@ -1111,8 +1109,7 @@ async def correct_layout_issues(current_layout) -> str:
         )
         
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=3000,
             temperature=0.2,  # Low temperature for precise corrections
             messages=[

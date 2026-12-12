@@ -6,10 +6,10 @@ readme = "README.md"
 requires-python = "==3.10.12"
 dependencies = [
     "httpx",
-    "mcp[cli]>=1.9.4",
+    "mcp[cli]>=1.9.4,<2",
     "matplotlib>=3.10.3",
     "numpy>=1.24.0",
-    "anthropic>=0.40.0",
+    "anthropic>=2.20,<3",
     "python-dotenv>=1.1.0",
     "torch==2.5.1",
     "torchvision==0.20.1",

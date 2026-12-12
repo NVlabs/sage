@@ -1,4 +1,10 @@
 .DS_Store
+.env
 server/.env
 client/.env
 **/.venv/**
+# Python caches and generation outputs
+__pycache__/
+*.pyc
+client/logs/
+client/runs/

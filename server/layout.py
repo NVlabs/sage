@@ -24,14 +24,13 @@ def get_mcp_init_id():
     return mcp_init_id
 
 from vlm import call_vlm
+from sage_llm import LLMError, get_role
 
 from typing import Optional, List, Dict, Any
 import json
 import os
-import anthropic
 from dataclasses import asdict
 from mcp.server.fastmcp import FastMCP, Context, Image
-from key import ANTHROPIC_API_KEY
 from constants import RESULTS_DIR
 from pathlib import Path
 # Import modules
@@ -706,11 +705,6 @@ async def get_material_descriptions_from_claude(floor_plan: FloorPlan) -> Dict[s
     """
     try:
         # Check API key availability
-        api_key = ANTHROPIC_API_KEY
-        if not api_key:
-            print("Warning: ANTHROPIC_API_KEY not available for material selection.")
-            return {}
-        
         # Prepare room information for Claude
         room_info_list = []
         for room in floor_plan.rooms:
@@ -812,8 +806,7 @@ Focus on visual details for realistic AI texture generation."""
 
         # Call Claude API
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=8000,
             temperature=0.5,
             messages=[
@@ -881,7 +874,7 @@ Focus on visual details for realistic AI texture generation."""
             print(f"Warning: Failed to parse Claude's material response as JSON: {e}")
             return {}
         
-    except anthropic.APIError as e:
+    except LLMError as e:
         print(f"Warning: Claude API error during material selection: {e}")
         return {}
     except Exception as e:
@@ -959,7 +952,7 @@ async def generate_room_structure(input_text: str) -> str:
                 } for room in current_layout.rooms
             ],
             "api_info": {
-                "model_used": "claude-sonnet-4-20250514",
+                "model_used": get_role("text").label,
                 "generated_from": input_text
             },
             "next_steps": [
@@ -1096,7 +1089,7 @@ async def add_doors_windows() -> str:
                 "rooms_with_windows": sum(1 for room in current_layout.rooms if room.windows)
             },
             "api_info": {
-                "model_used": "claude-sonnet-4-20250514",
+                "model_used": get_role("text").label,
                 "generated_from": current_layout.created_from_text
             },
             "debug_info": debug_info,
@@ -1218,8 +1211,7 @@ Generate at least 20 diverse object proposals."""
     # Call VLM
     try:
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=20000,
             temperature=0.3,
             messages=[
@@ -1424,13 +1416,6 @@ async def parse_robot_policy_requirements_for_scene_generation(
             })
         
         # Check if API key is available
-        api_key = ANTHROPIC_API_KEY
-        if not api_key:
-            return json.dumps({
-                "success": False,
-                "error": "ANTHROPIC_API_KEY environment variable is not set"
-            })
-        
         # Create analysis prompt for Claude
         additional_info_section = ""
         if additional_generation_info and additional_generation_info.strip():
@@ -1659,8 +1644,7 @@ Analyze the given requirement now:"""
 
         # Call Claude API
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=8000,
             temperature=0.1,
             messages=[
@@ -1722,7 +1706,7 @@ Analyze the given requirement now:"""
                 "raw_response": response_text[:500] + "..." if len(response_text) > 500 else response_text
             })
         
-    except anthropic.APIError as e:
+    except LLMError as e:
         return json.dumps({
             "success": False,
             "error": f"Anthropic API error: {str(e)}"
@@ -2305,8 +2289,7 @@ Analyze the conditions now:"""
 
     try:
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=3000,
             temperature=0.1,
             messages=[
@@ -2356,7 +2339,6 @@ async def handle_object_removal(room: Room, current_layout: FloorPlan, operation
     Handle object removal from the room based on operation analysis
     """
 
-    api_key = ANTHROPIC_API_KEY
 
 
     if not room.objects:
@@ -2429,7 +2411,6 @@ async def analyze_objects_for_removal(room: Room, removal_context: str) -> Dict[
     Use Claude to determine which specific objects should be removed
     """
 
-    api_key = ANTHROPIC_API_KEY
 
 
     existing_objects_info = [
@@ -2465,8 +2446,7 @@ Analyze now:"""
 
     try:
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=1500,
             temperature=0.1,
             messages=[
@@ -2591,14 +2571,6 @@ async def place_objects_in_room(ctx: Context, room_id: str = "", placement_condi
         print(f"✅ Room found: {room.room_type} with {len(room.objects)} existing objects", file=sys.stderr)
         
         # Check if API key is available
-        api_key = ANTHROPIC_API_KEY
-        if not api_key:
-            print("❌ ANTHROPIC_API_KEY not found", file=sys.stderr)
-            return json.dumps({
-                "success": False,
-                "error": "ANTHROPIC_API_KEY environment variable is not set"
-            })
-        
         print("🔑 API key validated - preparing room information for Claude", file=sys.stderr)
         
         # Analyze placement conditions to determine operation type (add/remove/replace)
@@ -2808,8 +2780,7 @@ Focus on physical details for 3D generation."""
             print("🤖 Calling Claude API for object recommendations...", file=sys.stderr)
             
             response = call_vlm(
-                vlm_type="openai",
-                model="openai/gpt-oss-120b",
+                vlm_type="text",
                 max_tokens=8000,
                 temperature=0.1,
                 messages=[
@@ -3097,7 +3068,7 @@ Focus on physical details for 3D generation."""
             result["visualization_error"] = f"Failed to create room visualization: {str(viz_error)}"
             return json.dumps(result, indent=2)
         
-    except anthropic.APIError as e:
+    except LLMError as e:
         print(f"❌ Anthropic API error: {str(e)}", file=sys.stderr)
         return json.dumps({
             "success": False,
@@ -3819,8 +3790,7 @@ Be strict - only match objects that are semantically appropriate for the robot t
                 # Call OpenAI LLM for matching
                 try:
                     response = call_vlm(
-                        vlm_type="openai",
-                        model="openai/gpt-oss-120b",
+                        vlm_type="text",
                         max_tokens=4000,
                         temperature=0.1,
                         messages=[
@@ -4144,8 +4114,7 @@ At most 1-2 object adjustment analysis recommendations.
         total_images = 1 + len(image_data_list)  # 1 annotated top-down + 4 rendered views
         
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=12000,
             temperature=0.4,
             messages=[
@@ -4323,7 +4292,7 @@ At most 1-2 object adjustment analysis recommendations.
             "error": f"Missing required modules for room rendering: {str(e)}. Make sure nvdiffrast_rendering modules are available.",
             "room_id": room_id
         })
-    except anthropic.APIError as e:
+    except LLMError as e:
         return json.dumps({
             "success": False,
             "error": f"Anthropic API error during analysis: {str(e)}",
@@ -4382,31 +4351,5 @@ def get_current_layout():
     return current_layout
 
 if __name__ == "__main__":
-    def slurm_job_id_to_port(job_id, port_start=8080, port_end=18000):
-        """
-        Hash-based mapping function to convert SLURM job ID to a port number.
-        
-        Args:
-            job_id (str or int): SLURM job ID
-            port_start (int): Starting port number (default: 8080)
-            port_end (int): Ending port number (default: 40000)
-        
-        Returns:
-            int: Mapped port number within the specified range
-        """
-        # Convert job_id to string if it's an integer
-        job_id_str = str(job_id)
-        
-        # Create a hash of the job ID
-        hash_obj = hashlib.md5(job_id_str.encode())
-        hash_int = int(hash_obj.hexdigest(), 16)
-        
-        # Map to port range
-        port_range = port_end - port_start + 1
-        mapped_port = port_start + (hash_int % port_range)
-        
-        return mapped_port
-
-
-    # Initialize and run the server
+    # Clients should prefer server/mcp_stdio.py, which keeps stdout clean for the protocol.
     mcp.run(transport='stdio')

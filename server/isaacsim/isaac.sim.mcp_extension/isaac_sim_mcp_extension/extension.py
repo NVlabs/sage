@@ -168,6 +168,8 @@ class MCPExtension(omni.ext.IExt):
         self.track_ids = []
 
     def get_port(self):
+        if os.environ.get("SAGE_ISAAC_PORT"):  # must match server/isaacsim/isaac_mcp/server.py
+            return int(os.environ["SAGE_ISAAC_PORT"])
         slurm_job_id = os.environ.get("SLURM_JOB_ID")
         port = slurm_job_id_to_port(slurm_job_id)
         return port

@@ -1652,8 +1652,7 @@ The presence of other object names in the description would lead to the failure 
 """
 
 		response = call_vlm(
-			vlm_type="openai",
-			model="openai/gpt-oss-120b",
+			vlm_type="text",
 			max_tokens=5000,
 			temperature=1.0,
 			messages=[

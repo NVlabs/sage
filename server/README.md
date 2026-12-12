@@ -27,34 +27,32 @@ Refer to the startup script of trellis. We hosted with docker on remote cluster.
 Huggingface token `HF_TOKEN` is needed for ckpt downloading.
 
 
-### 1.2 Start the Vision-Language Model (VLM)
-We utilize **Qwen3-VL** hosted with vllm.
+### 1.2 LLM / VLM models and API keys
+By default the server calls Claude Haiku 5.5 through the Anthropic API, so no model server is
+needed: put `ANTHROPIC_API_KEY` in the repo-root `.env` (copy `../.env.example`).
+Which model each role uses (`text`, `vision`, and the client's `agent`) is set in
+`../configs/models.json`; any OpenAI-compatible endpoint works too (OpenAI, Gemini,
+OpenRouter, vLLM, Ollama). Details: [`.agents/skills/sage-llm-providers/SKILL.md`](../.agents/skills/sage-llm-providers/SKILL.md).
 
-**Download and Serve:**
+**Optional: self-hosted models (the paper's setup).** Serve Qwen3-VL with vLLM, then point the
+roles at it in `configs/models.json` (provider `vllm`, see the skill above):
 ```bash
-# Download model
 hf download Qwen/Qwen3-VL-30B-A3B-Instruct --local-dir /tmp/Qwen3-VL-30B-A3B-Instruct
-
-# Serve model
 cd /tmp
 vllm serve Qwen3-VL-30B-A3B-Instruct \
-    --port 8080 \
+    --port 8000 \
     --max-model-len 32768 \
     --async-scheduling \
     --media-io-kwargs '{"video": {"num_frames": -1, "fps": -1}}' \
     --mm-processor-cache-gb 0
 ```
 
-### 1.3 Start the General LLM
-We utilize **gpt-oss-120b** hosted with vllm.
-
-**Serve Model:**
+### 1.3 Service URLs
+Set the TRELLIS (and optional FLUX) server addresses in the same `.env`:
 ```bash
-vllm serve openai/gpt-oss-120b --port 8080 --tensor-parallel-size 4 --async-scheduling
+TRELLIS_SERVER_URL=http://localhost:8080
+FLUX_SERVER_URL=http://localhost:8081
 ```
-
-### 1.4 Configuration
-Populate `key.json` with the necessary API keys and URLs and update `MODEL_DICT` if utilizing different model types.
 
 ## 2. Generation
 

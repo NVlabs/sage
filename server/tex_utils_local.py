@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from constants import RESULTS_DIR
 from models import FloorPlan, Room, Wall, Door, Object, Window, Point3D, Dimensions, Euler
 import trimesh
 import numpy as np

@@ -1,12 +1,12 @@
 [project]
 name = "client"
 version = "0.1.0"
-description = "Add your description here"
+description = "SAGE scene-generation agent client (MCP)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "anthropic>=0.54.0",
-    "mcp>=1.9.4",
-    "python-dotenv>=1.1.0",
-    "qwen-agent[gui,rag,code_interpreter,mcp]==0.0.26",
+    "anthropic>=2.20,<3",
+    "mcp>=1.9.4,<2",
+    "openai>=1.40",
+    "pillow",
 ]

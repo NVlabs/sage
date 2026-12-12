@@ -16,9 +16,7 @@ from models import Object, Room, FloorPlan, Point3D, Euler, Dimensions
 from typing import List, Dict, Any, Tuple, Optional
 import json
 import re
-from key import ANTHROPIC_API_KEY
 from vlm import call_vlm
-import anthropic
 from utils import extract_wall_side_from_id
 from .object_placement_planner import (
     get_door_window_placements,
@@ -175,10 +173,6 @@ async def analyze_object_to_move_from_condition(room: Room, current_layout: Floo
         return {"success": False, "error": "No objects in room to move"}
     
     # Step 1: Initial VLM analysis to determine object to move and target location
-    api_key = ANTHROPIC_API_KEY
-    if not api_key:
-        return {"success": False, "error": "ANTHROPIC_API_KEY not available"}
-    
     try:
         # Prepare room information for initial analysis
         doors_info = []
@@ -248,8 +242,7 @@ Analyze the movement request now:"""
 
         # Call Claude API for initial analysis
         initial_response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=1000,
             temperature=0.1,
             messages=[
@@ -598,8 +591,7 @@ Analyze the movement request now:"""
 
         # Call Claude API with image and text
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=8000,
             temperature=0.1,
             messages=[

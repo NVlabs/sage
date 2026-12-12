@@ -20,35 +20,48 @@ Install the `sage` Python environment using the provided configuration at `./env
 ln -s $(realpath ../server/isaacsim/isaac.sim.mcp_extension) ~/isaacsim/exts/isaac.sim.mcp_extension
 ```
 
-### 1.4 Start MCP Client VLM (Thinking Version)
-We utilize **Qwen3-VL-32B-Thinking** hosted with vllm.
-
+### 1.4 API keys and models
+The generation agent and the server's LLM/VLM calls use the models in `../configs/models.json`
+(default: Claude Haiku 5.5 for generation). Put the API keys in a `.env` file at the repo root:
 ```bash
-# Download model
-hf download Qwen/Qwen3-VL-32B-Thinking --local-dir /tmp/Qwen3-VL-32B-Thinking
-
-# Serve model
-cd /tmp
-vllm serve Qwen3-VL-32B-Thinking \
-    --port 8080 \
-    --trust-remote-code \
-    --async-scheduling \
-    --mm-processor-cache-gb 0 \
-    --tensor-parallel-size 8 \
-    --reasoning-parser qwen3
+cp ../.env.example ../.env    # then fill in ANTHROPIC_API_KEY=...
+python ../tests/smoke_llm.py  # optional: checks the keys and models with a few tiny calls
 ```
+To use OpenAI, Gemini, OpenRouter or a self-hosted vLLM model (e.g. the Qwen3-VL setup from
+the paper) instead, see [`.agents/skills/sage-llm-providers/SKILL.md`](../.agents/skills/sage-llm-providers/SKILL.md).
 
-### 1.5 Configuration
-Fill in the API token and URL in `./key.json`.
+The client starts the MCP server with `$SAGE_SERVER_PYTHON` (default: the current Python).
+Set it if the server runs in another environment:
+```bash
+export SAGE_SERVER_PYTHON=$(conda run -n sage which python)
+```
 
 ## 2. Scene Generation Usage
 
 ### 2.1 Start Isaac Sim (Background Service)
-First, start the Isaac Sim server. Modify the start script if necessary at `./isaac_sim_conda.sh`.
+First, start the Isaac Sim server (it restarts Isaac Sim if it crashes):
+```bash
+export ISAACSIM_PATH=~/isaacsim   # your Isaac Sim 4.2 install
+./scripts/start_isaac_sim.sh
+```
 *   Verify the connection: You should see a connection to `localhost:xxxxx` in the output.
 
 ### 2.2 Generation Commands
-Once Isaac Sim is running, use the following scripts to generate scenes.
+Once Isaac Sim is running, generate scenes with `generate.py` (one subcommand per kind of input):
+```bash
+python generate.py room --room_desc "A medium-sized kitchen."
+python generate.py robot-task --room_type bedroom --robot_type "mobile franka" \
+    --task_description "pick up the water bottle from the nightstand and place it on the desk"
+python generate.py prompt-file --prompt prompts/multi_room/craft.txt
+python generate.py room --help    # all options
+```
+Each run writes a record to `runs/` (task, layout id, model, token usage) and a chat log with an
+HTML view to `logs/`. The prompts are in `prompts/*.md`.
+
+**Claude Code / Codex as the agent:** add `--agent claude` (or `--agent codex`, plus `--agent_model`
+if needed). The CLI runs headless with its own sign-in. You can also drive the `sage` MCP server from an
+interactive session (`.mcp.json` / `.codex/config.toml` at the repo root), and run several scenes in
+parallel; see [`.agents/skills/sage-generate`](../.agents/skills/sage-generate/SKILL.md). The scripts below run batches of examples.
 
 **I. Generate from Single Room Descriptions**
 ```bash
@@ -65,7 +78,7 @@ Once Isaac Sim is running, use the following scripts to generate scenes.
 ./scripts/generate_multi_rooms.sh
 ```
 
-*   **Image Conditioning:** All scripts support image conditioning by appending the image path as an input argument. Prompts might need revisions.
+*   **Image Conditioning:** add `--input_images <img> ...` to any `generate.py` command (the agent model must accept images). Prompts might need revisions.
 
 ### 2.3 Exports scenes to GLB, USD, and for Rendering
 First, you need to pack up the scenes with 
@@ -85,5 +98,6 @@ For layout-level augmentation (where task-related objects are maintained while t
 
 **Run Augmentation:**
 ```bash
-./scripts/generate_scene_augmentation.sh
+./scripts/generate_scene_augmentation.sh <layout_id>
+# or: python generate.py scene-aug --base_layout ../server/results/<layout_id>/<layout_id>.json --from_task_required_objects
 ```

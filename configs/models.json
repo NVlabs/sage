@@ -1,0 +1,15 @@
+{
+  "_doc": "Which model each SAGE role uses. Override a role with SAGE_MODEL_<ROLE>=provider:model. API keys come from the environment variable named by api_key_env. See .agents/skills/sage-llm-providers/SKILL.md.",
+  "providers": {
+    "anthropic": {"type": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"},
+    "openai":    {"type": "openai", "api_key_env": "OPENAI_API_KEY", "max_tokens_param": "max_completion_tokens"},
+    "gemini":    {"type": "openai", "api_key_env": "GEMINI_API_KEY", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/"},
+    "vllm":      {"type": "openai", "api_key_env": "VLLM_API_KEY", "base_url": "http://localhost:8000/v1"}
+  },
+  "roles": {
+    "agent":  {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium"},
+    "text":   {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium", "min_max_tokens": 16000},
+    "vision": {"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium", "min_max_tokens": 16000},
+    "judge":  {"provider": "openai", "model": "gpt-4.1"}
+  }
+}

@@ -13,10 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
-import anthropic
 from typing import Dict, Any, List
-from key import ANTHROPIC_API_KEY
 from vlm import call_vlm
+from sage_llm import LLMError
 from validation import validate_room_layout, validate_llm_response_structure, validate_room_only_layout
 import base64
 import os
@@ -190,8 +189,7 @@ Generate a layout that truly reflects the input description with appropriate roo
     try:
         # Make API call to Claude
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",  # Using Claude Sonnet 4 as specified
+            vlm_type="vision",
             max_tokens=3000,
             temperature=0.3,  # Lower temperature for more consistent architectural output
             messages=[
@@ -242,7 +240,7 @@ Generate a layout that truly reflects the input description with appropriate roo
         return layout_data
             
                 
-    except anthropic.APIError as e:
+    except LLMError as e:
         raise ValueError(f"Anthropic API error: {e}")
     except Exception as e:
         raise ValueError(f"Error calling Claude API: {e}")
@@ -279,8 +277,7 @@ async def call_llm_for_layout_with_validation(input_text: str, max_attempts: int
                     
                     # Get API key and call Claude with correction prompt
                     claude_response = call_vlm(
-                        vlm_type="qwen",
-                        model="claude-sonnet-4-20250514",
+                        vlm_type="vision",
                         max_tokens=3000,
                         temperature=0.2,  # Lower temperature for corrections
                         messages=[
@@ -448,8 +445,7 @@ CRITICAL: Ensure ALL fields are present and properly formatted. Include at least
 
     try:
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=3000,
             temperature=0.1,  # Very low temperature for precise completion
             messages=[
@@ -492,8 +488,7 @@ async def test_claude_api_connection() -> Dict[str, Any]:
     try:
         
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=50,
             temperature=0,
             messages=[
@@ -508,16 +503,15 @@ async def test_claude_api_connection() -> Dict[str, Any]:
         
         return {
             "success": True,
-            "message": "Claude API connection successful",
-            "model": "claude-sonnet-4-20250514",
+            "message": "LLM connection successful",
+            "model": response.model,
             "response": response_text.strip(),
-            "api_key_status": f"API key found (ending in ...{api_key[-4:]})"
         }
         
-    except anthropic.APIError as e:
+    except LLMError as e:
         return {
             "success": False,
-            "error": f"Anthropic API error: {str(e)}",
+            "error": f"LLM API error: {str(e)}",
             "error_type": "api_error"
         }
     except Exception as e:
@@ -615,8 +609,7 @@ Generate a room-only layout that truly reflects the input description with appro
     try:
         # Make API call to Claude
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",  # Using Claude Sonnet 4 as specified
+            vlm_type="text",
             max_tokens=16000,  # Increased significantly for better results
             temperature=1.0,
             thinking=True,
@@ -681,7 +674,7 @@ Generate a room-only layout that truly reflects the input description with appro
         layout_data = convert_vertices_to_position_dimensions(layout_data)
         return layout_data
                 
-    except anthropic.APIError as e:
+    except LLMError as e:
         raise ValueError(f"Anthropic API error: {e}")
     except Exception as e:
         raise ValueError(f"Error calling Claude API: {e}")
@@ -1042,8 +1035,7 @@ Focus on creating an efficient, logical flow that serves the original request: "
         
         # Make API call to Claude for traffic flow analysis
         traffic_response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=8000,
             temperature=0.2,
             messages=[
@@ -1276,8 +1268,7 @@ Focus on creating a functional and well-lit layout that serves the original requ
     try:
         # Make API call to Claude with both text and image
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=3000,
             temperature=0.2,
             messages=[
@@ -1735,7 +1726,7 @@ Focus on creating a functional and well-lit layout that serves the original requ
         
         return result
         
-    except anthropic.APIError as e:
+    except LLMError as e:
         raise ValueError(f"Anthropic API error: {e}")
     except Exception as e:
         raise ValueError(f"Error calling Claude API: {e}")
@@ -1772,8 +1763,7 @@ async def call_llm_for_rooms_with_validation(input_text: str, max_attempts: int 
                     correction_prompt = generate_room_correction_prompt(validation_result, input_text, last_response)
                     
                     claude_response = call_vlm(
-                        vlm_type="qwen",
-                        model="claude-sonnet-4-20250514",
+                        vlm_type="vision",
                         max_tokens=3000,
                         temperature=0.2,  # Lower temperature for corrections
                         messages=[
@@ -2036,8 +2026,7 @@ Generate ONLY the new rooms that need to be added - do not repeat existing rooms
         
         # Make API call to Claude with image and text
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             # max_tokens=10000,
             # temperature=1.0,
             # thinking={
@@ -2383,8 +2372,7 @@ Generate room specifications and adjacency graph that truly reflects the input d
     try:
         # Make API call to Claude
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=16000,
             temperature=1.0,
             thinking=True,
@@ -2531,7 +2519,7 @@ Generate room specifications and adjacency graph that truly reflects the input d
         
         return layout_data
                 
-    except anthropic.APIError as e:
+    except LLMError as e:
         raise ValueError(f"Anthropic API error: {e}")
     except Exception as e:
         raise ValueError(f"Error in solver-based room generation: {e}")
@@ -2973,8 +2961,7 @@ Return your response as JSON:
             })
             
             entry_response = call_vlm(
-                vlm_type="qwen",
-                model="claude-sonnet-4-20250514",
+                vlm_type="vision",
                 max_tokens=1000,
                 temperature=0.2,
                 messages=[
@@ -3338,8 +3325,7 @@ Colors should be consistent with the window appearance description.
         
         # Make API call to Claude for detailed specifications
         response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=8000,
             temperature=0.2,
             messages=[

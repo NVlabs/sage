@@ -6,9 +6,10 @@
 set -e
 
 # Configuration
-CONDA_ENV_NAME="simgen"
-ISAACSIM_PATH="/home/hongchix/main/isaacsim"
-ISAACLAB_PATH="/home/hongchix/main/IsaacLab"
+# Set these in your environment (or edit the defaults):
+CONDA_ENV_NAME="${SAGE_CONDA_ENV:-sage}"
+ISAACSIM_PATH="${ISAACSIM_PATH:?set ISAACSIM_PATH to your Isaac Sim install}"
+ISAACLAB_PATH="${ISAACLAB_PATH:-}"
 
 echo "[INFO] Starting Isaac Sim with conda environment '${CONDA_ENV_NAME}'..."
 which python

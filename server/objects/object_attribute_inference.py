@@ -25,7 +25,6 @@ import uuid
 import os
 import sys
 import re
-from key import ANTHROPIC_API_KEY
 from constants import SERVER_ROOT_DIR
 from vlm import call_vlm
 from utils import extract_json_from_response
@@ -177,8 +176,7 @@ def estimate_front_from_mesh(mesh_dict):
     # Call VLM to estimate the front direction
     try:
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=4000,
             temperature=0.2,
             messages=[
@@ -368,8 +366,7 @@ Please respond with only the JSON object, no additional text.
             # Import anthropic here to avoid import errors if not available
             # Call Claude API with both image and text
             response = call_vlm(
-                vlm_type="qwen",
-                model="Qwen/Qwen2.5-VL-72B-Instruct",
+                vlm_type="vision",
                 max_tokens=8000,
                 temperature=0.5,
                 messages=[

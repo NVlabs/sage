@@ -12,269 +12,44 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Server-side LLM calls. ``call_vlm`` sends a request to the model configured for a role
+(see ``sage_llm`` and ``configs/models.json``) and logs it to ``logs/<mcp session>.json``
+plus an HTML view."""
 import json
 import os
-import time
-import random
+import sys
 import threading
 from datetime import datetime
-from key import ANTHROPIC_API_KEY, API_TOKEN, API_URL_DICT, MODEL_DICT
-import anthropic
-from constants import SERVER_ROOT_DIR
-try:
-    from openai import OpenAI
-except ImportError:
-    print("Warning: OpenAI library not installed. Install with: pip install openai")
-    OpenAI = None
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for sage_llm
+
+from sage_llm import complete  # noqa: E402
+from constants import SERVER_ROOT_DIR  # noqa: E402
 
 LOG_DIR = os.path.join(SERVER_ROOT_DIR, "logs")
 
 # Lock for thread-safe logging operations
 _log_lock = threading.Lock()
 
-def retry_with_backoff(
-    max_retries=3,
-    base_delay=1.0,
-    max_delay=60.0,
-    backoff_factor=2.0,
-    jitter=True
-):
-    """
-    Decorator to add retry logic with exponential backoff to API calls.
-    
-    Args:
-        max_retries: Maximum number of retry attempts
-        base_delay: Initial delay between retries (seconds)
-        max_delay: Maximum delay between retries (seconds)
-        backoff_factor: Factor to multiply delay by after each retry
-        jitter: Whether to add random jitter to delay times
-    """
-    def decorator(func):
-        def wrapper(*args, **kwargs):
-            last_exception = None
-            
-            for attempt in range(max_retries + 1):
-                try:
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    last_exception = e
-                    
-                    # Don't retry on final attempt
-                    if attempt == max_retries:
-                        break
-                    
-                    # Check if this is a retryable error
-                    if not _is_retryable_error(e):
-                        print(f"Non-retryable error encountered: {type(e).__name__}: {str(e)}")
-                        break
-                    
-                    # Calculate delay with exponential backoff
-                    delay = min(base_delay * (backoff_factor ** attempt), max_delay)
-                    
-                    # Add jitter to prevent thundering herd
-                    if jitter:
-                        delay = delay * (0.5 + random.random() * 0.5)
-                    
-                    print(f"API call failed (attempt {attempt + 1}/{max_retries + 1}): {type(e).__name__}: {str(e)}")
-                    print(f"Retrying in {delay:.2f} seconds...")
-                    
-                    time.sleep(delay)
-            
-            # If we get here, all retries failed
-            raise last_exception
-        
-        return wrapper
-    return decorator
 
-def _is_retryable_error(error):
-    """
-    Determine if an error is retryable.
-    
-    Args:
-        error: The exception that was raised
-        
-    Returns:
-        bool: True if the error should be retried, False otherwise
-    """
-    error_str = str(error).lower()
-    error_type = type(error).__name__
-    
-    # Network-related errors (always retryable)
-    retryable_errors = [
-        'ConnectionError',
-        'Timeout', 
-        'TimeoutError',
-        'ConnectTimeout',
-        'ReadTimeout',
-        'HTTPSConnectionPool',
-        'NewConnectionError',
-        'MaxRetryError'
-    ]
-    
-    if any(err_type in error_type for err_type in retryable_errors):
-        return True
-    
-    # Check for specific error messages
-    retryable_messages = [
-        'connection',
-        'timeout', 
-        'network',
-        'temporarily unavailable',
-        'service unavailable',
-        'internal server error',
-        'bad gateway',
-        'gateway timeout',
-        'rate limit',
-        'rate_limit',
-        'too many requests',
-        'overloaded',
-        'server error'
-    ]
-    
-    if any(msg in error_str for msg in retryable_messages):
-        return True
-    
-    # HTTP status codes that are retryable
-    if hasattr(error, 'status_code'):
-        retryable_status_codes = {429, 500, 502, 503, 504}
-        if error.status_code in retryable_status_codes:
-            return True
-    
-    # Anthropic specific errors
-    if 'anthropic' in error_type.lower():
-        if any(keyword in error_str for keyword in ['rate', 'server', 'internal', 'unavailable']):
-            return True
-    
-    # OpenAI specific errors  
-    if 'openai' in error_type.lower():
-        if any(keyword in error_str for keyword in ['rate', 'server', 'internal', 'unavailable']):
-            return True
-    
-    return False
+def call_vlm(vlm_type, model=None, max_tokens=8000, temperature=None, messages=None, thinking=None, **_):
+    """Send ``messages`` (Claude content format) to the model configured for a role.
 
-def convert_claude_to_openai_messages(claude_messages):
+    ``vlm_type`` is the role: "text" or "vision" (the legacy names "openai" -> text and
+    "qwen"/"claude" -> vision still work). ``model`` and ``thinking`` are ignored: the
+    model comes from ``configs/models.json`` / ``SAGE_MODEL_<ROLE>``. The returned object
+    has ``.content[0].text``. Raises ``sage_llm.LLMError`` on failure.
     """
-    Convert Claude message format to OpenAI format.
-    
-    Claude format:
-    {
-        "role": "user",
-        "content": [
-            {"type": "text", "text": "..."},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "..."}}
-        ]
-    }
-    
-    OpenAI format:
-    {
-        "role": "user", 
-        "content": [
-            {"type": "text", "text": "..."},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
-        ]
-    }
-    """
-    openai_messages = []
-    
-    for message in claude_messages:
-        openai_message = {"role": message["role"]}
-        
-        if isinstance(message["content"], str):
-            # Simple text content
-            openai_message["content"] = message["content"]
-        elif isinstance(message["content"], list):
-            # Multi-modal content
-            openai_content = []
-            
-            for content_item in message["content"]:
-                if content_item["type"] == "text":
-                    openai_content.append({
-                        "type": "text",
-                        "text": content_item["text"]
-                    })
-                elif content_item["type"] == "image":
-                    # Convert Claude image format to OpenAI format
-                    source = content_item["source"]
-                    if source["type"] == "base64":
-                        media_type = source["media_type"]
-                        data = source["data"]
-                        openai_content.append({
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:{media_type};base64,{data}"
-                            }
-                        })
-                elif content_item["type"] == "video":
-                    # Convert Claude video format to OpenAI format (if supported)
-                    source = content_item["source"]
-                    if source["type"] == "base64":
-                        media_type = source["media_type"]
-                        data = source["data"]
-                        openai_content.append({
-                            "type": "video_url",
-                            "video_url": {
-                                "url": f"data:{media_type};base64,{data}"
-                            }
-                        })
-            
-            openai_message["content"] = openai_content
-        else:
-            openai_message["content"] = str(message["content"])
-        
-        openai_messages.append(openai_message)
-    
-    return openai_messages
+    response = complete(vlm_type, messages, max_tokens=max_tokens, temperature=temperature)
+    try:
+        from layout import get_mcp_init_id
 
-class OpenAIResponseAdapter:
-    """
-    Adapter to make OpenAI response compatible with Claude response format.
-    
-    This allows existing code that expects Claude response structure to work
-    with OpenAI/Qwen responses without modification.
-    """
-    
-    def __init__(self, openai_response):
-        self.openai_response = openai_response
-        self._content = None
-    
-    @property
-    def content(self):
-        """Convert OpenAI choices to Claude content format."""
-        if self._content is None:
-            self._content = []
-            if hasattr(self.openai_response, 'choices') and self.openai_response.choices:
-                for choice in self.openai_response.choices:
-                    if hasattr(choice, 'message') and hasattr(choice.message, 'content'):
-                        content_obj = ClaudeContentItem(choice.message.content)
-                        self._content.append(content_obj)
-        return self._content
-    
-    @property 
-    def id(self):
-        return getattr(self.openai_response, 'id', None)
-    
-    @property
-    def model(self):
-        return getattr(self.openai_response, 'model', None)
-    
-    @property
-    def usage(self):
-        return getattr(self.openai_response, 'usage', None)
-    
-    def __getattr__(self, name):
-        """Forward any other attributes to the original response."""
-        return getattr(self.openai_response, name)
+        log_file = f"{LOG_DIR}/{get_mcp_init_id()}.json"
+    except Exception:
+        log_file = f"{LOG_DIR}/standalone.json"
+    log_vlm_call(response.model, max_tokens, temperature, None, messages, response, log_file)
+    return response
 
-class ClaudeContentItem:
-    """Adapter to make OpenAI message content look like Claude content item."""
-    
-    def __init__(self, text_content):
-        self._text = text_content
-        self.type = "text"
-    
-    @property
-    def text(self):
-        return self._text
 
 def log_vlm_call(
     model,
@@ -312,7 +87,7 @@ def log_vlm_call(
             "response": {
                 "id": getattr(response, 'id', None),
                 "model": getattr(response, 'model', None),
-                "usage": getattr(response, 'usage', None).__dict__ if hasattr(response, 'usage') and response.usage else None,
+                "usage": getattr(response, 'usage', None) or None,
                 "content": [
                     {
                         "type": content.type,
@@ -349,240 +124,6 @@ def log_vlm_call(
         # If logging fails, print error but don't crash the main operation
         print(f"Warning: Failed to log VLM call to {log_file}: {str(e)}")
 
-def log_qwen_call(
-    model,
-    max_tokens,
-    temperature,
-    thinking,
-    messages,
-    response,
-    log_file
-):
-    """
-    Log Qwen/OpenAI API calls to a JSON file.
-    
-    Args:
-        model: The model name used for the API call
-        max_tokens: Maximum tokens parameter
-        temperature: Temperature parameter
-        thinking: Thinking parameter (if any)
-        messages: List of messages sent to the API
-        response: OpenAI API response object
-        log_file: Path to the log file
-    """
-    try:
-        # Ensure the log directory exists
-        os.makedirs(os.path.dirname(log_file), exist_ok=True)
-        
-        # Prepare the log entry
-        log_entry = {
-            "timestamp": datetime.now().isoformat(),
-            "model": model,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "thinking": thinking,
-            "messages": messages,
-            "response": {
-                "id": getattr(response, 'id', None),
-                "model": getattr(response, 'model', None),
-                "created": getattr(response, 'created', None),
-                "object": getattr(response, 'object', None),
-                "usage": getattr(response, 'usage', None).__dict__ if hasattr(response, 'usage') and response.usage else None,
-                "choices": [
-                    {
-                        "index": choice.index,
-                        "message": {
-                            "role": choice.message.role,
-                            "content": choice.message.content
-                        },
-                        "finish_reason": choice.finish_reason
-                    } for choice in response.choices
-                ] if hasattr(response, 'choices') else []
-            }
-        }
-        
-        # Thread-safe file operations
-        with _log_lock:
-            # Load existing logs or create empty list
-            if os.path.exists(log_file):
-                try:
-                    with open(log_file, 'r', encoding='utf-8') as f:
-                        logs = json.load(f)
-                    if not isinstance(logs, list):
-                        logs = []
-                except (json.JSONDecodeError, IOError):
-                    logs = []
-            else:
-                logs = []
-            
-            # Append the new log entry
-            logs.append(log_entry)
-            
-            # Write back to file
-            with open(log_file, 'w', encoding='utf-8') as f:
-                json.dump(logs, f, indent=2, ensure_ascii=False)
-
-            save_chat_log_html(log_file)
-            
-    except Exception as e:
-        # If logging fails, print error but don't crash the main operation
-        print(f"Warning: Failed to log Qwen VLM call to {log_file}: {str(e)}")
-
-
-def call_vlm(
-    vlm_type, 
-    model,
-    max_tokens,
-    temperature,
-    messages,
-    thinking=None,
-    max_retries=3,
-    retry_base_delay=1.0,
-    retry_max_delay=60.0
-):
-    """
-    Call VLM API with retry logic.
-    
-    Args:
-        vlm_type: Type of VLM to use ("claude", "qwen", "openai", "glmv")
-        model: Model name (will be overridden by MODEL_DICT)
-        max_tokens: Maximum tokens to generate
-        temperature: Temperature for generation
-        messages: List of messages in Claude format
-        thinking: Thinking parameter for Claude (optional)
-        max_retries: Maximum number of retry attempts (default: 3)
-        retry_base_delay: Base delay between retries in seconds (default: 1.0)
-        retry_max_delay: Maximum delay between retries in seconds (default: 60.0)
-    
-    Returns:
-        API response object
-    """
-
-    model = MODEL_DICT[vlm_type]
-
-    if vlm_type == "claude":
-        return _call_claude_with_retry(
-            model, max_tokens, temperature, messages, thinking,
-            max_retries, retry_base_delay, retry_max_delay
-        )
-    elif vlm_type in ["qwen", "openai", "glmv"]:
-        return _call_openai_with_retry(
-            vlm_type, model, max_tokens, temperature, messages, thinking,
-            max_retries, retry_base_delay, retry_max_delay
-        )
-    else:
-        raise ValueError(f"Invalid VLM type: {vlm_type}")
-
-@retry_with_backoff(max_retries=3, base_delay=1.0, max_delay=60.0)
-def _call_claude_api(client, model, max_tokens, temperature, messages, thinking=None):
-    """Internal function to make Claude API call - wrapped with retry logic."""
-    if thinking is not None:
-        return client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            thinking=thinking,
-            messages=messages
-        )
-    else:
-        return client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            messages=messages
-        )
-
-@retry_with_backoff(max_retries=3, base_delay=1.0, max_delay=60.0)
-def _call_openai_api(client, model, max_tokens, temperature, openai_messages):
-    """Internal function to make OpenAI API call - wrapped with retry logic."""
-    return client.chat.completions.create(
-        model=model,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        messages=openai_messages,
-    )
-
-def _call_claude_with_retry(
-    model, max_tokens, temperature, messages, thinking,
-    max_retries, retry_base_delay, retry_max_delay
-):
-    """Call Claude API with retry logic."""
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    
-    # Import here to avoid circular import
-    from layout import get_mcp_init_id
-    
-    log_file = f"{LOG_DIR}/{get_mcp_init_id()}.json"
-
-    # Update the retry decorator with custom parameters
-    retry_decorator = retry_with_backoff(
-        max_retries=max_retries,
-        base_delay=retry_base_delay,
-        max_delay=retry_max_delay
-    )
-    
-    # Apply retry logic to the API call
-    retryable_call = retry_decorator(_call_claude_api)
-    response = retryable_call(client, model, max_tokens, temperature, messages, thinking)
-
-    log_vlm_call(
-        model,
-        max_tokens,
-        temperature,
-        thinking,
-        messages,
-        response,
-        log_file
-    )
-
-    return response
-
-def _call_openai_with_retry(
-    vlm_type, model, max_tokens, temperature, messages, thinking,
-    max_retries, retry_base_delay, retry_max_delay
-):
-    """Call OpenAI/Qwen API with retry logic."""
-    if OpenAI is None:
-        raise ImportError("OpenAI library is not installed. Cannot use Qwen.")
-    
-    client = OpenAI(
-        api_key=API_TOKEN,
-        base_url=API_URL_DICT[vlm_type]
-    )
-    
-    # Import here to avoid circular import
-    from layout import get_mcp_init_id
-    
-    log_file = f"{LOG_DIR}/{get_mcp_init_id()}.json"
-    
-    # Convert Claude message format to OpenAI format
-    openai_messages = convert_claude_to_openai_messages(messages)
-
-    # Update the retry decorator with custom parameters
-    retry_decorator = retry_with_backoff(
-        max_retries=max_retries,
-        base_delay=retry_base_delay,
-        max_delay=retry_max_delay
-    )
-    
-    # Apply retry logic to the API call
-    retryable_call = retry_decorator(_call_openai_api)
-    response = retryable_call(client, model, max_tokens, temperature, openai_messages)
-    
-    response = OpenAIResponseAdapter(response)
-    log_vlm_call(
-        model,
-        max_tokens,
-        temperature,
-        thinking,
-        messages,  # Log original Claude-format messages for consistency
-        response,
-        log_file
-    )
-    
-    # Return adapted response that's compatible with Claude format
-    return response
-
 
 def chat_log_to_html(log_file):
     """
@@ -594,8 +135,6 @@ def chat_log_to_html(log_file):
     Returns:
         str: HTML content of the chat logs
     """
-    import base64
-    import re
     
     try:
         # Read the JSON log file
@@ -919,6 +458,7 @@ def chat_log_to_html(log_file):
     
     return html_content
 
+
 def _escape_html(text):
     """Helper function to escape HTML characters"""
     if not isinstance(text, str):
@@ -928,6 +468,7 @@ def _escape_html(text):
                 .replace('>', '&gt;')
                 .replace('"', '&quot;')
                 .replace("'", '&#x27;'))
+
 
 def _format_text_content(text):
     """
@@ -966,6 +507,7 @@ def _format_text_content(text):
     
     return text
 
+
 def save_chat_log_html(log_file, output_file=None):
     """
     Convert chat logs to HTML and save to file.
@@ -991,6 +533,7 @@ def save_chat_log_html(log_file, output_file=None):
     
     print(f"Chat logs saved to: {output_file}")
     return output_file
+
 
 def calculate_vlm_cost(log_file):
     """
@@ -1045,79 +588,3 @@ def calculate_vlm_cost(log_file):
         print(f"Error calculating VLM cost from {log_file}: {e}")
         return 0, 0
 
-def test_retry_mechanism():
-    """
-    Test the retry mechanism with simulated API failures.
-    This function demonstrates how the retry logic works.
-    """
-    import traceback
-    
-    # Mock a function that fails a few times then succeeds
-    class MockAPIClient:
-        def __init__(self, fail_count=2):
-            self.fail_count = fail_count
-            self.call_count = 0
-        
-        def api_call(self):
-            self.call_count += 1
-            if self.call_count <= self.fail_count:
-                # Simulate different types of retryable errors
-                if self.call_count == 1:
-                    raise ConnectionError("Network connection failed")
-                elif self.call_count == 2:
-                    error = Exception("Rate limit exceeded")
-                    error.status_code = 429
-                    raise error
-            return {"status": "success", "data": "Mock response"}
-    
-    print("Testing VLM retry mechanism...")
-    
-    # Test 1: Retryable errors that eventually succeed
-    print("\n=== Test 1: Retryable errors (should succeed) ===")
-    mock_client = MockAPIClient(fail_count=2)
-    
-    @retry_with_backoff(max_retries=3, base_delay=0.1, max_delay=1.0)
-    def test_api_call():
-        return mock_client.api_call()
-    
-    try:
-        result = test_api_call()
-        print(f"✓ Success after {mock_client.call_count} attempts: {result}")
-    except Exception as e:
-        print(f"✗ Failed: {e}")
-    
-    # Test 2: Non-retryable error  
-    print("\n=== Test 2: Non-retryable error (should fail immediately) ===")
-    
-    @retry_with_backoff(max_retries=3, base_delay=0.1, max_delay=1.0)
-    def test_non_retryable():
-        raise ValueError("Invalid input - this should not be retried")
-    
-    try:
-        result = test_non_retryable()
-        print(f"✗ Unexpected success: {result}")
-    except ValueError as e:
-        print(f"✓ Correctly failed without retry: {e}")
-    except Exception as e:
-        print(f"✗ Unexpected error: {e}")
-    
-    # Test 3: All retries exhausted
-    print("\n=== Test 3: All retries exhausted (should fail) ===")
-    mock_client_always_fail = MockAPIClient(fail_count=10)  # Always fail
-    
-    @retry_with_backoff(max_retries=2, base_delay=0.1, max_delay=1.0)
-    def test_exhausted_retries():
-        # This will always fail since fail_count=10 > max_retries=2
-        if mock_client_always_fail.call_count <= mock_client_always_fail.fail_count:
-            raise ConnectionError("Persistent network error")
-        return mock_client_always_fail.api_call()
-    
-    try:
-        result = test_exhausted_retries()
-        print(f"✗ Unexpected success: {result}")
-    except Exception as e:
-        print(f"✓ Correctly failed after exhausting retries: {type(e).__name__}: {e}")
-        print(f"Total attempts made: {mock_client_always_fail.call_count}")
-
-if __name__ == "__main__":
-    test_retry_mechanism()

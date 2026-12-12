@@ -54,7 +54,7 @@ To use this repository, you will need to set up both the server (backend) and th
 ### 1. Server Setup
 **[Read the Server Documentation](server/README.md)**
   - Setup instructions for the backend infrastructure.
-  - Hosting details for VLM (Qwen), LLM (GPT), and 3D generation models (TRELLIS).
+  - Hosting the 3D generation model (TRELLIS), API keys, and optional self-hosted LLM/VLM models.
   - Guides for running augmentation pipelines.
 
 ### 2. Client Setup
@@ -64,9 +64,12 @@ To use this repository, you will need to set up both the server (backend) and th
   - Scripts for running scene generation, robot task generation, and visualization.
 
 ### Usage Workflow
-1.  **Start the Backend**: Ensure all model servers (LLM, VLM, TRELLIS) are running as described in the Server README.
-2.  **Configure the Client**: Set up your `key.json` and environment variables in the Client directory.
-3.  **Run Generation**: Use the scripts in `client/scripts/` to generate scenes (e.g., `generate_from_room_desc.sh`) or robot data.
+1.  **API keys**: `cp .env.example .env` and fill in `ANTHROPIC_API_KEY` (default models: Claude Haiku 5.5). To use OpenAI, Gemini, OpenRouter or a self-hosted model, edit `configs/models.json` — see [`.agents/skills/sage-llm-providers`](.agents/skills/sage-llm-providers/SKILL.md). Check with `python tests/smoke_llm.py`.
+2.  **Start the Backend**: start TRELLIS (and Isaac Sim) as described in the Server and Client READMEs.
+3.  **Run Generation**: `cd client && python generate.py room --room_desc "A medium-sized kitchen."`, or the batch scripts in `client/scripts/`.
+
+The physics critic that checks every generated room is configurable; see [`.agents/skills/sage-physics-critic`](.agents/skills/sage-physics-critic/SKILL.md).
+Coding agents (Codex, Claude Code, ...) should start from [`AGENTS.md`](AGENTS.md).
 
 ## Citation
 

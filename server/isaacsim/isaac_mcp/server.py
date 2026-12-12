@@ -271,6 +271,12 @@ def slurm_job_id_to_port(job_id, port_start=8080, port_end=40000):
 
 
 def get_port():
+    """Port of the Isaac Sim MCP extension: $SAGE_ISAAC_PORT, else derived from $SLURM_JOB_ID.
+
+    The extension (inside Isaac Sim) computes the same value, so give both processes the same
+    variables. Run several scenes in parallel with one Isaac Sim per distinct SAGE_ISAAC_PORT."""
+    if os.environ.get("SAGE_ISAAC_PORT"):
+        return int(os.environ["SAGE_ISAAC_PORT"])
     slurm_job_id = os.environ.get("SLURM_JOB_ID")
     port = slurm_job_id_to_port(slurm_job_id)
     print(f"Isaacsim MCP server port: {port}", file=sys.stderr)

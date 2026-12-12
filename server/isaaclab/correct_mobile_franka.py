@@ -1121,8 +1121,7 @@ Be strict - only match objects that are semantically appropriate for the robot t
     # Call OpenAI LLM for matching
     try:
         response = call_vlm(
-            vlm_type="openai",
-            model="openai/gpt-oss-120b",
+            vlm_type="text",
             max_tokens=4000,
             temperature=0.1,
             messages=[

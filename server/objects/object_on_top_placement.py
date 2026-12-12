@@ -186,8 +186,7 @@ Return your response as a JSON object with this exact format:
 
     if place_location is None:
         claude_response = call_vlm(
-            vlm_type="openai",
-            model="claude-sonnet-4-20250514",
+            vlm_type="text",
             max_tokens=4000,
             temperature=0.2,
             messages=[

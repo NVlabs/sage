@@ -15,8 +15,6 @@
 from models import Object, Room, FloorPlan, Point3D, Euler, Dimensions
 from typing import List, Dict, Any, Tuple, Optional
 import json
-from key import ANTHROPIC_API_KEY
-import anthropic
 from vlm import call_vlm
 from .get_objects import get_object_candidates
 from .object_selection_planner import select_objects
@@ -68,10 +66,6 @@ async def analyze_single_object_from_condition(room: Room, current_layout: Floor
     Returns:
         Dictionary containing object information or error
     """
-    api_key = ANTHROPIC_API_KEY
-    if not api_key:
-        return {"success": False, "error": "ANTHROPIC_API_KEY not available"}
-    
     try:
         # Prepare detailed room information including doors, windows, and objects
         doors_info = []
@@ -143,8 +137,7 @@ Analyze the condition now:"""
 
         # Call Claude API
         response = call_vlm(
-            vlm_type="qwen",
-            model="claude-sonnet-4-20250514",
+            vlm_type="vision",
             max_tokens=3000,
             temperature=1.0,
             messages=[
@@ -378,10 +371,6 @@ async def get_placement_location_from_claude_floor(room: Room, current_layout: F
     Returns:
         Dictionary containing placement information
     """
-    api_key = ANTHROPIC_API_KEY
-    if not api_key:
-        return {"success": False, "error": "ANTHROPIC_API_KEY not available"}
-    
     try:
         # Create room polygon and visualization
         max_wall_thickness_cm = 5  # Default thickness
@@ -594,8 +583,7 @@ Analyze the visual layout and provide your placement recommendation:"""
         # Call Claude API with both image and text
         try:
             response = call_vlm(
-                vlm_type="qwen",
-                model="claude-sonnet-4-20250514",
+                vlm_type="vision",
                 max_tokens=3000,
                 temperature=0.2,
                 messages=[

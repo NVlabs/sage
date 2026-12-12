@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sage": {
+      "command": "${SAGE_SERVER_PYTHON:-python}",
+      "args": ["server/mcp_stdio.py", "${SAGE_MCP_SERVER:-layout_wo_robot.py}"]
+    }
+  }
+}

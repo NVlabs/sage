@@ -1,15 +1,7 @@
-source ~/.bashrc
-cd SAGE
+#!/usr/bin/env bash
+# Generate multi-room layouts from prompt files in prompts/multi_room/.
+# Prerequisites: see generate_from_room_desc.sh.
+set -e
+cd "$(dirname "$0")/.."
 
-conda activate sage
-export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
-export LIBRARY_PATH=$CONDA_PREFIX/lib:$LIBRARY_PATH
-export CPATH=$CONDA_PREFIX/include:$CPATH
-export PKG_CONFIG_PATH=$CONDA_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH
-
-while true; do echo "Starting at $(date)..."; ./client/isaac_sim_conda.sh --no-window omni.isaac.sim --enable isaac.sim.mcp_extension; echo "Crashed at $(date), restarting..."; done &
-cd ./client
-
-python client_generation.py \
-    --input_prompt_path prompts/multi_room/craft.txt \
-    --server_paths ../server/layout_wo_robot_multiroom.py
+python generate.py prompt-file --prompt prompts/multi_room/craft.txt
